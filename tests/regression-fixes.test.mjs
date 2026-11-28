@@ -1008,3 +1008,33 @@ test('Fix 12: 联系人昵称、User 昵称与 Agent 自身昵称统一归口 Li
     runtime.close();
   }
 });
+
+test('Fix 13: L1 超时升级 L0-c 绝不复读前 18 字前缀，且兼容自动清理旧库复读脏标题', () => {
+  let fakeNow = 1_760_000_000_000;
+  const runtime = new PersonaCassetteRuntime({ dbPath: ':memory:', clock: () => fakeNow });
+  try {
+    runtime.db.addL1Item({
+      slot: L1_SLOT.LOOP,
+      content: '已问化验单进度并提醒别空腹喝冰咖啡，待回聊Anthropic算力负债',
+      priority: 2,
+    });
+    fakeNow += 40 * 60 * 60 * 1000;
+    runtime.lifecycleManager.escalateOverdueL1ToL0c({ now: fakeNow });
+
+    const l0c = runtime.db.getL0Sections().l0c;
+    const occurrences = l0c.split('已问化验单进度并提醒别空腹喝冰咖啡').length - 1;
+    assert.equal(occurrences, 1, 'L0-c 渲染不应把内容前 18 字复读两遍');
+    assert.equal(l0c.includes('，：'), false, '不应产生「，：」连写标点');
+
+    // 兼容历史旧库已经写入的复读标题（title 后半截与 content 开头重复）
+    runtime.db.upsertL0cThread({
+      title: '持续挂念：已问化验单进度并提醒别空腹喝冰咖啡，',
+      content: '已问化验单进度并提醒别空腹喝冰咖啡，待回聊后续',
+      sourceType: 'l1_escalation',
+    });
+    const l0cAfterLegacy = runtime.db.getL0Sections().l0c;
+    assert.equal(l0cAfterLegacy.includes('，：'), false, '旧库脏标题在渲染 L0-c 时也应自动去重');
+  } finally {
+    runtime.close();
+  }
+});

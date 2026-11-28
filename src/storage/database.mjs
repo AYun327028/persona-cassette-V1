@@ -474,11 +474,29 @@ export class MemoryDatabase {
   }
 
   /**
-   * 后台元数据与呈现分离：渲染进 L0-c 给主模型看时，绝不输出时间戳、ID 或机器状态字段
+   * 后台元数据与呈现分离：渲染进 L0-c 给主模型看时，绝不输出时间戳、ID 或机器状态字段；
+   * 若历史旧数据中 title 后半截与 content 开头重复（如「持续挂念：XXX：XXX...」），自动去重前缀。
    */
   _syncRenderedL0c() {
     const active = this.listL0cThreads('active');
-    const rendered = active.map(item => `- ${item.title}：${item.content}`).join('\n');
+    const rendered = active
+      .map(item => {
+        let title = String(item.title || '').trim();
+        const content = String(item.content || '').trim();
+        const colonIdx = title.search(/[：:]/);
+        if (colonIdx > 0) {
+          const prefixLabel = title.slice(0, colonIdx).trim();
+          const tailSnippet = title.slice(colonIdx + 1).trim();
+          if (tailSnippet && content.startsWith(tailSnippet)) {
+            title = prefixLabel;
+          }
+        }
+        if (!title || content.startsWith(`${title}：`) || content.startsWith(`${title}:`)) {
+          return `- ${content}`;
+        }
+        return `- ${title}：${content}`;
+      })
+      .join('\n');
     this.setL0Section('l0c', rendered);
   }
 

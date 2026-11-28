@@ -74,7 +74,7 @@ export class LifecycleManager {
       if (ageMs < cutoffMs) continue;
 
       const threadId = this.db.upsertL0cThread({
-        title: `持续挂念：${loop.content.slice(0, 18)}`,
+        title: '持续挂念',
         content: `${loop.content}（已超 ${Math.round(ageMs / MS_PER_HOUR)} 小时尚未闭环，升入中期持续留意）`,
         sourceType: 'l1_escalation',
         peerId: loop.peer_id || 'user',
