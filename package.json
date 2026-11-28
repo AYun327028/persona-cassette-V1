@@ -1,0 +1,20 @@
+{
+  "name": "persona-cassette-v1",
+  "version": "1.0.0",
+  "description": "Persona Cassette V1 — 注入工程 × 全通道整理代谢 × TimetempMemo 召回引擎（零外部依赖，Node.js 22+）",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node src/server/http-server.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "exports": {
+    ".": "./src/runtime/orchestrator.mjs",
+    "./contracts": "./src/contracts/interfaces.mjs",
+    "./storage": "./src/storage/database.mjs",
+    "./injection": "./src/injection/context-manager.mjs",
+    "./recall": "./src/recall/recall-pipeline.mjs"
+  }
+}

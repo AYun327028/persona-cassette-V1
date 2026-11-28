@@ -1,0 +1,16 @@
+# 运行时密钥与本地配置（严禁提交）
+.env
+.env.*
+!.env.example
+*.local.json
+
+# 本地实时运行数据库与 WAL 临时文件（保留 simulation-pack/ 中的模拟样本库）
+data/
+*.sqlite-wal
+*.sqlite-shm
+
+# 依赖、日志与系统杂项
+node_modules/
+*.log
+.DS_Store
+Thumbs.db

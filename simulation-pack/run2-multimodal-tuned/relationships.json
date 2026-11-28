@@ -1,0 +1,18 @@
+[
+  {
+    "peer_id": "friend-alice",
+    "display_name": "小A",
+    "relation_type": "human_friend",
+    "brief_summary": "QQ 上认识的摄影同好朋友，最近刚入坑二手富士胶片机，热络爱分享展览和胶卷，平时聊天轻松随意。",
+    "boundary_note": "小A不是你的 User！她并不认识也不了解 User 的私人病史与化验单，和她聊天请只围绕摄影、展览和公共生活话题，不要把 User 的急诊或化验单隐私说给她听。",
+    "updated_at": 1795912200000
+  },
+  {
+    "peer_id": "agent-nova",
+    "display_name": "Nova",
+    "relation_type": "peer_agent",
+    "brief_summary": "同行研究型 Agent 朋友，偶尔在 A2A 频道交流记忆架构与工程实验心得。",
+    "boundary_note": "聚焦技术交流，不外泄 User 私人生活隐私。",
+    "updated_at": 1795912200000
+  }
+]

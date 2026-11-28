@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Persona Cassette V1 — 极简交互与记忆透视台</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <strong>Persona Cassette V1</strong>
+      <span class="badge" id="providerBadge">加载中…</span>
+    </div>
+    <div class="session-controls">
+      <label>会话
+        <input id="sessionInput" value="main" />
+      </label>
+      <label>渠道
+        <select id="channelSelect">
+          <option value="user_dm">User 私聊</option>
+          <option value="work">工作会话</option>
+          <option value="third_party_dm">第三方朋友私聊</option>
+          <option value="a2a">A2A 双Agent</option>
+        </select>
+      </label>
+      <label>对象 Peer
+        <input id="peerInput" value="user" />
+      </label>
+      <button id="refreshBtn" class="btn-ghost">刷新透视</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- 左栏：纯薄壳对话区（零上下文组装、零工具调用、零提醒逻辑） -->
+    <section class="chat-pane">
+      <div id="messageList" class="messages"></div>
+
+      <div class="composer">
+        <div class="preset-att-bar">
+          <span class="hint">快速挂载测试附件：</span>
+          <button type="button" class="btn-mini" id="addMemeBtn">+ 即时梗图</button>
+          <button type="button" class="btn-mini" id="addReportBtn">+ 体检报告(延留)</button>
+          <button type="button" class="btn-mini" id="addHeavyPdfBtn">+ 黎曼猜想PDF(重型)</button>
+          <span id="pendingAttChips" class="chips"></span>
+        </div>
+        <div class="input-row">
+          <textarea id="chatInput" rows="2" placeholder="输入对话内容（Enter 发送，Shift+Enter 换行）。提示：发「早安」测沉默门控，发「帮我查一下原文」测后端工具冻结与收口…"></textarea>
+          <button id="sendBtn" class="btn-primary">发送</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右栏：只读后端状态透视与手动触发器 -->
+    <aside class="inspector-pane">
+      <div class="action-bar">
+        <button id="nightlyBtn" class="btn-mini">夜间写日记 &amp; 巡检</button>
+        <button id="workMilestoneBtn" class="btn-mini">工作阶段手记</button>
+        <button id="compactBtn" class="btn-mini">执行压缩三同步</button>
+        <button id="groupBurstBtn" class="btn-mini">模拟群聊水位压水</button>
+        <button id="heartbeatBtn" class="btn-mini">Heartbeat 唤醒</button>
+      </div>
+
+      <section class="card">
+        <h3>当前情景 &amp; KV-Cache 守卫</h3>
+        <div id="modeMetrics" class="kv-grid"></div>
+      </section>
+
+      <section class="card">
+        <h3>L1 即时动态黑板（三槽隔离）</h3>
+        <div id="l1View" class="panel-body"></div>
+      </section>
+
+      <section class="card">
+        <h3>本轮召回 &amp; 去重账本（闸门一 / 二）</h3>
+        <div id="recallView" class="panel-body"></div>
+      </section>
+
+      <section class="card">
+        <h3>会话附件生命周期（支持显式 Pin）</h3>
+        <div id="attachmentView" class="panel-body"></div>
+      </section>
+
+      <section class="card">
+        <h3>L0-c 中期脉络</h3>
+        <div id="l0cView" class="panel-body"></div>
+      </section>
+
+      <section class="card">
+        <h3>L2 双轨日记库（Timetemp 温度）</h3>
+        <div id="diaryView" class="panel-body"></div>
+      </section>
+
+      <section class="card">
+        <h3>物理隔离 AGENTS.md 预览</h3>
+        <pre id="agentsMdView" class="code-box"></pre>
+      </section>
+    </aside>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

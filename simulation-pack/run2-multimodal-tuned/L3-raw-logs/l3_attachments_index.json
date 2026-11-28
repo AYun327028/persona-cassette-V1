@@ -1,0 +1,80 @@
+[
+  {
+    "id": "A-jensen-meme",
+    "session_id": "mobile-morning",
+    "name": "Image_1794552749865_849.jpg",
+    "mime_type": "image/jpeg",
+    "byte_size": 45064,
+    "estimated_tokens": 750,
+    "mode": "ephemeral",
+    "stub_text": "社区评论截图：调侃黄仁勋谈恋爱就失业像地偶",
+    "ttl_remaining": 0,
+    "folded": 1,
+    "created_at": 1795912440000
+  },
+  {
+    "id": "A-pork-meme",
+    "session_id": "mobile-morning",
+    "name": "Image_1794519385459_971.jpg",
+    "mime_type": "image/jpeg",
+    "byte_size": 211634,
+    "estimated_tokens": 750,
+    "mode": "ephemeral",
+    "stub_text": "AI图：梅菜扣肉堆成山水画，酱汁作河流",
+    "ttl_remaining": 0,
+    "folded": 1,
+    "created_at": 1795912440000
+  },
+  {
+    "id": "A-claude-debt",
+    "session_id": "mobile-morning",
+    "name": "Image_1792325445066_12.jpg",
+    "mime_type": "image/jpeg",
+    "byte_size": 379673,
+    "estimated_tokens": 750,
+    "mode": "topic",
+    "stub_text": "B站长评图：拆解Anthropic算力负债与资本结构，用户要深聊",
+    "ttl_remaining": 3,
+    "folded": 0,
+    "created_at": 1795913160000
+  },
+  {
+    "id": "A-remark-pdf",
+    "session_id": "desktop-work",
+    "name": "remark.pdf",
+    "mime_type": "application/pdf",
+    "byte_size": 12351,
+    "estimated_tokens": 3043,
+    "mode": "heavy",
+    "stub_text": "remark.pdf（随上下文压缩折叠）",
+    "ttl_remaining": 0,
+    "folded": 1,
+    "created_at": 1795918800000
+  },
+  {
+    "id": "A-riemann-readme",
+    "session_id": "desktop-work",
+    "name": "riemann-hypothesis-lean_README(1).md",
+    "mime_type": "text/markdown",
+    "byte_size": 8726,
+    "estimated_tokens": 2201,
+    "mode": "topic",
+    "stub_text": "Alpöge+Claude 声称 Lean4 证明 RH/GRH 的仓库镜像 README，含构建与验证步骤",
+    "ttl_remaining": 4,
+    "folded": 1,
+    "created_at": 1795918800000
+  },
+  {
+    "id": "A-trump-apec",
+    "session_id": "qq-alice-live",
+    "name": "IMG_20261121_162608.jpg",
+    "mime_type": "image/jpeg",
+    "byte_size": 247621,
+    "estimated_tokens": 750,
+    "mode": "ephemeral",
+    "stub_text": "",
+    "ttl_remaining": 0,
+    "folded": 0,
+    "created_at": 1795937400000
+  }
+]
