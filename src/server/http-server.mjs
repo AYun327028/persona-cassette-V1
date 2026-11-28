@@ -107,6 +107,30 @@ export function createCassetteHttpServer(runtime) {
         return sendJson(res, 200, { ok: true, user: updated });
       }
 
+      if (req.method === 'GET' && pathname === '/api/lexicon') {
+        const scope = url.searchParams.get('scope') || null;
+        return sendJson(res, 200, { ok: true, entries: runtime.db.listLexiconEntries({ scope }) });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/lexicon') {
+        const body = await readJsonBody(req);
+        const entry = runtime.db.upsertLexiconEntry({
+          term: body.term,
+          targets: body.targets,
+          addTargets: body.addTargets,
+          scope: body.scope || 'global',
+          note: body.note || '',
+        });
+        if (!entry) return sendJson(res, 400, { error: 'Invalid lexicon term or targets (filtered by guardrail)' });
+        return sendJson(res, 200, { ok: true, entry });
+      }
+
+      if (req.method === 'DELETE' && pathname === '/api/lexicon') {
+        const body = await readJsonBody(req);
+        runtime.db.deleteLexiconEntry(body.term, body.scope || 'global');
+        return sendJson(res, 200, { ok: true });
+      }
+
       if (req.method === 'GET' && pathname === '/api/agents-md') {
         const sessionId = url.searchParams.get('sessionId') || 'main';
         const doc = runtime.exportAgentsMarkdown(sessionId);

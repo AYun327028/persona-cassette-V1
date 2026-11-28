@@ -142,6 +142,7 @@ export class MemoryDatabase {
         raw_meta_json TEXT NOT NULL DEFAULT '{}',
         created_at INTEGER NOT NULL,
         l1_flushed INTEGER NOT NULL DEFAULT 0,
+        diary_reviewed INTEGER NOT NULL DEFAULT 0,
         diary_id TEXT
       );
 
@@ -170,6 +171,7 @@ export class MemoryDatabase {
       CREATE TABLE IF NOT EXISTS relationships (
         peer_id TEXT PRIMARY KEY,
         display_name TEXT NOT NULL,
+        aliases_json TEXT NOT NULL DEFAULT '[]',
         relation_type TEXT NOT NULL DEFAULT 'human_friend',
         brief_summary TEXT NOT NULL DEFAULT '',
         boundary_note TEXT NOT NULL DEFAULT '',
@@ -223,7 +225,39 @@ export class MemoryDatabase {
         value TEXT NOT NULL,
         updated_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS lexicon_entries (
+        id TEXT PRIMARY KEY,
+        term TEXT NOT NULL,
+        term_lower TEXT NOT NULL,
+        targets_json TEXT NOT NULL DEFAULT '[]',
+        scope TEXT NOT NULL DEFAULT 'global',
+        note TEXT NOT NULL DEFAULT '',
+        hit_count INTEGER NOT NULL DEFAULT 0,
+        last_used_at INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE(term_lower, scope)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_lexicon_scope ON lexicon_entries(scope, updated_at);
     `);
+
+    // 幂等迁移：兼容已有旧库缺少 diary_reviewed / image_data_url / aliases_json 列
+    const l3Cols = this.db.prepare('PRAGMA table_info(l3_messages)').all().map(c => c.name);
+    if (!l3Cols.includes('diary_reviewed')) {
+      this.db.exec('ALTER TABLE l3_messages ADD COLUMN diary_reviewed INTEGER NOT NULL DEFAULT 0;');
+      this.db.exec('UPDATE l3_messages SET diary_reviewed = 1 WHERE diary_id IS NOT NULL;');
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_l3_diary_reviewed ON l3_messages(diary_reviewed, created_at);');
+    const attCols = this.db.prepare('PRAGMA table_info(l3_attachments)').all().map(c => c.name);
+    if (!attCols.includes('image_data_url')) {
+      this.db.exec("ALTER TABLE l3_attachments ADD COLUMN image_data_url TEXT NOT NULL DEFAULT '';");
+    }
+    const relCols = this.db.prepare('PRAGMA table_info(relationships)').all().map(c => c.name);
+    if (!relCols.includes('aliases_json')) {
+      this.db.exec("ALTER TABLE relationships ADD COLUMN aliases_json TEXT NOT NULL DEFAULT '[]';");
+    }
   }
 
   _seedDefaults() {
@@ -557,32 +591,12 @@ export class MemoryDatabase {
     return this._hydrateDiary(row);
   }
 
-  listDiaries({ peerId = null, allowedVisibilities = null, limit = 500 } = {}) {
-    const where = [];
-    const params = [];
-
-    if (allowedVisibilities && allowedVisibilities.length > 0) {
-      if (peerId && peerId !== 'user') {
-        const publicVis = allowedVisibilities.filter(v => v !== VISIBILITY.PEER_SCOPED);
-        if (publicVis.length > 0) {
-          const ph = publicVis.map(() => '?').join(',');
-          where.push(`((visibility = 'peer_scoped' AND peer_id = ?) OR visibility IN (${ph}))`);
-          params.push(peerId, ...publicVis);
-        } else {
-          where.push(`(visibility = 'peer_scoped' AND peer_id = ?)`);
-          params.push(peerId);
-        }
-      } else {
-        const ph = allowedVisibilities.map(() => '?').join(',');
-        where.push(`visibility IN (${ph})`);
-        params.push(...allowedVisibilities);
-      }
-    }
-
-    const sql = `SELECT * FROM l2_diaries ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-                 ORDER BY created_at DESC LIMIT ?`;
-    params.push(limit);
-    return this.db.prepare(sql).all(...params).map(r => this._hydrateDiary(r));
+  /**
+   * 查询 L2 日记库：AI 有权知道自己的一切记忆与经历，绝不在数据库层对记忆上锁。
+   */
+  listDiaries({ limit = 500 } = {}) {
+    const sql = `SELECT * FROM l2_diaries ORDER BY created_at DESC LIMIT ?`;
+    return this.db.prepare(sql).all(limit).map(r => this._hydrateDiary(r));
   }
 
   countDiaries() {
@@ -621,6 +635,12 @@ export class MemoryDatabase {
 
   clearReigniteFlag(id) {
     this.db.prepare('UPDATE l2_diaries SET reignite_flagged = 0 WHERE id = ?').run(id);
+  }
+
+  updateDiaryEmbedding(id, embedding = []) {
+    this.db
+      .prepare('UPDATE l2_diaries SET embedding_json = ? WHERE id = ?')
+      .run(JSON.stringify(Array.isArray(embedding) ? embedding : []), id);
   }
 
   // ==================== L3 原始冷底片与附件操作 ====================
@@ -675,7 +695,7 @@ export class MemoryDatabase {
   }
 
   listUndiarizedL3Messages({ channelTypes = null, sessionId = null } = {}) {
-    const where = ['diary_id IS NULL'];
+    const where = ['diary_reviewed = 0', 'diary_id IS NULL'];
     const params = [];
     if (channelTypes && channelTypes.length > 0) {
       where.push(`channel_type IN (${channelTypes.map(() => '?').join(',')})`);
@@ -691,9 +711,15 @@ export class MemoryDatabase {
       .map(r => ({ ...r, rawMeta: safeJsonParse(r.raw_meta_json, {}) }));
   }
 
+  markL3MessagesDiaryReviewed(messageIds) {
+    if (!messageIds || messageIds.length === 0) return;
+    const stmt = this.db.prepare('UPDATE l3_messages SET diary_reviewed = 1 WHERE id = ?');
+    for (const id of messageIds) stmt.run(id);
+  }
+
   linkL3MessagesToDiary(messageIds, diaryId) {
     if (!messageIds || messageIds.length === 0) return;
-    const stmt = this.db.prepare('UPDATE l3_messages SET diary_id = ? WHERE id = ?');
+    const stmt = this.db.prepare('UPDATE l3_messages SET diary_id = ?, diary_reviewed = 1 WHERE id = ?');
     for (const id of messageIds) stmt.run(diaryId, id);
   }
 
@@ -753,38 +779,311 @@ export class MemoryDatabase {
     return this.getAttachment(finalId);
   }
 
-  // ==================== 关系日志（Relationship Log）操作 ====================
+  // ==================== 关系日志（Relationship Log + 昵称别名）操作 ====================
+
+  _normalizeAliases(input, excludeName = '') {
+    const rawList = Array.isArray(input)
+      ? input
+      : typeof input === 'string'
+        ? input.split(/[,，、/|；;]+/)
+        : [];
+    const excludeLower = String(excludeName || '').trim().toLowerCase();
+    const seen = new Set();
+    const out = [];
+    for (const item of rawList) {
+      const clean = String(item || '').trim().replace(/^["'「」『』]+|["'「」『』]+$/g, '');
+      if (!clean) continue;
+      const lower = clean.toLowerCase();
+      if (excludeLower && lower === excludeLower) continue;
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      out.push(clean);
+    }
+    return out;
+  }
+
+  _hydrateRelationship(row) {
+    if (!row) return null;
+    const aliases = this._normalizeAliases(safeJsonParse(row.aliases_json, []), row.display_name);
+    return {
+      ...row,
+      aliases,
+    };
+  }
 
   upsertRelationship({
     peerId,
-    displayName,
-    relationType = 'human_friend',
-    briefSummary = '',
-    boundaryNote = '',
+    displayName = undefined,
+    aliases = undefined,
+    addAliases = undefined,
+    removeAliases = undefined,
+    relationType = undefined,
+    briefSummary = undefined,
+    boundaryNote = undefined,
   }) {
     const t = nowMs(this.clock);
+    const existing = this.getRelationship(peerId);
+    const finalName =
+      displayName !== undefined ? String(displayName ?? '').trim() : existing?.display_name || '';
+    const finalType = relationType ?? existing?.relation_type ?? 'human_friend';
+    const finalBrief = briefSummary !== undefined ? String(briefSummary ?? '') : existing?.brief_summary || '';
+    const finalBoundary =
+      boundaryNote !== undefined ? String(boundaryNote ?? '') : existing?.boundary_note || '';
+
+    let nextAliases = existing?.aliases ? [...existing.aliases] : [];
+    if (aliases !== undefined) {
+      nextAliases = this._normalizeAliases(aliases, finalName);
+    }
+    if (addAliases !== undefined) {
+      const additions = this._normalizeAliases(addAliases, finalName);
+      nextAliases = this._normalizeAliases([...nextAliases, ...additions], finalName);
+    }
+    if (removeAliases !== undefined) {
+      const toRemove = new Set(this._normalizeAliases(removeAliases).map(x => x.toLowerCase()));
+      nextAliases = nextAliases.filter(a => !toRemove.has(a.toLowerCase()));
+    } else {
+      nextAliases = this._normalizeAliases(nextAliases, finalName);
+    }
+
     this.db
       .prepare(
-        `INSERT INTO relationships (peer_id, display_name, relation_type, brief_summary, boundary_note, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO relationships (peer_id, display_name, aliases_json, relation_type, brief_summary, boundary_note, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(peer_id) DO UPDATE SET
            display_name = excluded.display_name,
+           aliases_json = excluded.aliases_json,
            relation_type = excluded.relation_type,
            brief_summary = excluded.brief_summary,
            boundary_note = excluded.boundary_note,
            updated_at = excluded.updated_at`
       )
-      .run(peerId, displayName || peerId, relationType, briefSummary, boundaryNote, t);
+      .run(peerId, finalName, JSON.stringify(nextAliases), finalType, finalBrief, finalBoundary, t);
     return this.getRelationship(peerId);
   }
 
   getRelationship(peerId) {
     if (!peerId) return null;
-    return this.db.prepare('SELECT * FROM relationships WHERE peer_id = ?').get(peerId) || null;
+    const row = this.db.prepare('SELECT * FROM relationships WHERE peer_id = ?').get(peerId);
+    return this._hydrateRelationship(row);
   }
 
   listRelationships() {
-    return this.db.prepare('SELECT * FROM relationships ORDER BY updated_at DESC').all();
+    return this.db
+      .prepare('SELECT * FROM relationships ORDER BY updated_at DESC')
+      .all()
+      .map(r => this._hydrateRelationship(r));
+  }
+
+  findRelationshipByNameOrAlias(name) {
+    const target = String(name || '').trim().toLowerCase();
+    if (!target) return null;
+    for (const rel of this.listRelationships()) {
+      if (rel.display_name && rel.display_name.trim().toLowerCase() === target) return rel;
+      if ((rel.aliases || []).some(a => a.toLowerCase() === target)) return rel;
+    }
+    return null;
+  }
+
+  /**
+   * 返回某位联系人（或 User）的全部已知称呼：[正式名, ...昵称]，绝不含底层 peer_id
+   */
+  getPeerNameAndAliases(peerId) {
+    if (!peerId || peerId === 'self') return [];
+    if (peerId === 'user') {
+      const userName = this.getUserName();
+      const userRel = this.getRelationship('user');
+      return this._normalizeAliases([userName, ...(userRel?.aliases || [])]);
+    }
+    const rel = this.getRelationship(peerId);
+    if (!rel) return [];
+    return this._normalizeAliases([rel.display_name, ...(rel.aliases || [])]);
+  }
+
+  /**
+   * 返回全库所有实体的「正式名 + 昵称」关联组，供记忆召回向量与词元双向桥接
+   */
+  getAllEntityAliasGroups() {
+    const groups = [];
+    const userNames = this.getPeerNameAndAliases('user');
+    if (userNames.length >= 2) {
+      groups.push({
+        peerId: 'user',
+        displayName: userNames[0],
+        aliases: userNames.slice(1),
+        names: userNames,
+      });
+    }
+    for (const rel of this.listRelationships()) {
+      if (rel.peer_id === 'user') continue;
+      const names = this._normalizeAliases([rel.display_name, ...(rel.aliases || [])]);
+      if (names.length > 0) {
+        groups.push({
+          peerId: rel.peer_id,
+          displayName: rel.display_name || names[0],
+          aliases: rel.aliases || [],
+          names,
+        });
+      }
+    }
+    return groups;
+  }
+
+  /**
+   * 统一解析面向模型呈现的人物称呼，避免把底层 peer_id（如 friend-alice）与她起的名字同时暴露给她：
+   * - 'user' -> 当前注册的 ${user} 昵称
+   * - 'self' -> '自己'
+   * - 其他 peer -> 优先使用 relationships.display_name（可由她自己填写），未命名时返回中性称呼而非原始 peer_id
+   */
+  resolvePeerDisplayName(peerId, { fallback = '未命名联系人' } = {}) {
+    if (!peerId || peerId === 'user') return this.getUserName();
+    if (peerId === 'self') return '自己';
+    const rel = this.getRelationship(peerId);
+    if (rel && rel.display_name && rel.display_name.trim()) {
+      return rel.display_name.trim();
+    }
+    return fallback;
+  }
+
+  // ==================== 动态语义词表 / 小圈子黑话本（Living Lexicon） ====================
+
+  static LEXICON_STOPWORDS = new Set([
+    '今天', '明天', '昨天', '刚才', '现在', '以前', '以后', '最近',
+    '不错', '厉害', '可以', '好的', '好哒', '谢谢', '哈哈', '哈哈哈',
+    '什么', '怎么', '为什么', '那个', '这个', '这里', '那里', '一下',
+    '我们', '你们', '他们', '她们', '自己', '东西', '事情', '问题',
+    '时间', '时候', '喜欢', '开心', '难过', '感觉', '觉得', '然后',
+    '但是', '因为', '所以', '如果', '就是', '不是', '没有', '已经',
+    'ok', 'yes', 'no', 'hi', 'hello', 'good', 'nice',
+  ]);
+
+  _hydrateLexiconRow(row) {
+    if (!row) return null;
+    return {
+      ...row,
+      targets: safeJsonParse(row.targets_json, []),
+    };
+  }
+
+  /**
+   * 写入或演化一条动态语义词表/小圈子黑话（平时 0 Token，不进 L0/L1）：
+   * - 自动拦截单字与高频泛词（防词表爆炸污染检索）；
+   * - 同 (term, scope) 再次写入直接更新释义与 updated_at（解决半年换新梗的语义漂移）；
+   * - 单条关联锚点词最多保留 5 个精炼词元，兼顾 BM25 命中与 Embedding 语义聚焦。
+   */
+  upsertLexiconEntry({
+    term,
+    targets = undefined,
+    addTargets = undefined,
+    scope = 'global',
+    note = undefined,
+  }) {
+    const cleanTerm = String(term || '').trim().replace(/^["'「」『』]+|["'「」『』]+$/g, '');
+    const lowerTerm = cleanTerm.toLowerCase();
+    if (cleanTerm.length < 2 || MemoryDatabase.LEXICON_STOPWORDS.has(lowerTerm)) {
+      return null;
+    }
+
+    const cleanScope = String(scope || 'global').trim() || 'global';
+    const existing = this.getLexiconEntry(cleanTerm, cleanScope);
+    const t = nowMs(this.clock);
+
+    const filterValidTargets = list =>
+      this._normalizeAliases(list, cleanTerm)
+        .filter(x => x.length >= 2 && !MemoryDatabase.LEXICON_STOPWORDS.has(x.toLowerCase()))
+        .slice(0, 5);
+
+    let nextTargets = existing?.targets ? [...existing.targets] : [];
+    if (targets !== undefined) {
+      nextTargets = filterValidTargets(targets);
+    }
+    if (addTargets !== undefined) {
+      nextTargets = filterValidTargets([...nextTargets, ...this._normalizeAliases(addTargets, cleanTerm)]);
+    }
+    if (nextTargets.length === 0) return null;
+
+    const finalNote = note !== undefined ? String(note ?? '').trim() : existing?.note || '';
+    const finalId = existing?.id || generateId('lex');
+
+    this.db
+      .prepare(
+        `INSERT INTO lexicon_entries
+          (id, term, term_lower, targets_json, scope, note, hit_count, last_used_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+         ON CONFLICT(term_lower, scope) DO UPDATE SET
+           term = excluded.term,
+           targets_json = excluded.targets_json,
+           note = excluded.note,
+           updated_at = excluded.updated_at`
+      )
+      .run(finalId, cleanTerm, lowerTerm, JSON.stringify(nextTargets), cleanScope, finalNote, t, t);
+
+    return this.getLexiconEntry(cleanTerm, cleanScope);
+  }
+
+  getLexiconEntry(term, scope = 'global') {
+    const lower = String(term || '').trim().toLowerCase();
+    if (!lower) return null;
+    const row = this.db
+      .prepare('SELECT * FROM lexicon_entries WHERE term_lower = ? AND scope = ?')
+      .get(lower, String(scope || 'global').trim() || 'global');
+    return this._hydrateLexiconRow(row);
+  }
+
+  listLexiconEntries({ scope = null } = {}) {
+    const rows = scope
+      ? this.db
+          .prepare('SELECT * FROM lexicon_entries WHERE scope = ? ORDER BY updated_at DESC')
+          .all(String(scope))
+      : this.db.prepare('SELECT * FROM lexicon_entries ORDER BY updated_at DESC').all();
+    return rows.map(r => this._hydrateLexiconRow(r));
+  }
+
+  deleteLexiconEntry(term, scope = 'global') {
+    const lower = String(term || '').trim().toLowerCase();
+    this.db
+      .prepare('DELETE FROM lexicon_entries WHERE term_lower = ? AND scope = ?')
+      .run(lower, String(scope || 'global').trim() || 'global');
+  }
+
+  touchLexiconEntries(ids = []) {
+    if (!Array.isArray(ids) || ids.length === 0) return;
+    const t = nowMs(this.clock);
+    const stmt = this.db.prepare(
+      'UPDATE lexicon_entries SET hit_count = hit_count + 1, last_used_at = ? WHERE id = ?'
+    );
+    for (const id of ids) stmt.run(t, id);
+  }
+
+  /**
+   * 汇总当前会话可用的动态黑话词条（按圈子优先级去重消歧）：
+   * 优先级：当前圈子 scope > global > 其他圈子最新演化词条
+   * 既避免 A/B 两个圈子同名黑话串台，又允许无冲突的新梗跨通道互通！
+   */
+  getEffectiveLexiconEntries({ currentScope = null } = {}) {
+    const all = this.listLexiconEntries();
+    if (all.length === 0) return [];
+
+    const byTerm = new Map();
+    const rankOf = entry => {
+      if (currentScope && entry.scope === currentScope) return 3;
+      if (entry.scope === 'global') return 2;
+      return 1;
+    };
+
+    for (const entry of all) {
+      const prev = byTerm.get(entry.term_lower);
+      if (!prev) {
+        byTerm.set(entry.term_lower, entry);
+        continue;
+      }
+      const rCur = rankOf(entry);
+      const rPrev = rankOf(prev);
+      if (rCur > rPrev || (rCur === rPrev && entry.updated_at > prev.updated_at)) {
+        byTerm.set(entry.term_lower, entry);
+      }
+    }
+
+    return [...byTerm.values()];
   }
 
   /**
@@ -842,10 +1141,17 @@ export class MemoryDatabase {
 
   // ==================== 会话运行态 ====================
 
-  getOrCreateSession(sessionId, { channelType = CHANNEL_TYPE.USER_DM, peerId = 'user' } = {}) {
+  getSession(sessionId) {
+    const row = this.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId);
+    return this._hydrateSession(row);
+  }
+
+  getOrCreateSession(sessionId, { channelType = null, peerId = null } = {}) {
     let row = this.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId);
     if (!row) {
       const t = nowMs(this.clock);
+      const effChannel = channelType || CHANNEL_TYPE.USER_DM;
+      const effPeer = peerId || 'user';
       this.db
         .prepare(
           `INSERT INTO sessions
@@ -854,7 +1160,18 @@ export class MemoryDatabase {
              ledger_json, active_messages_json, compaction_count, compaction_warning_sent, status, updated_at)
            VALUES (?, ?, ?, ?, 0, 0, '', 0, 0, '[]', '{}', '[]', 0, 0, 'open', ?)`
         )
-        .run(sessionId, channelType, peerId, CONTEXT_MODE.CHAT, t);
+        .run(sessionId, effChannel, effPeer, CONTEXT_MODE.CHAT, t);
+      row = this.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId);
+    } else if (
+      row.last_inference_at === 0 &&
+      row.active_messages_json === '[]' &&
+      ((channelType && row.channel_type !== channelType) || (peerId && row.peer_id !== peerId))
+    ) {
+      const nextChannel = channelType || row.channel_type;
+      const nextPeer = peerId || row.peer_id;
+      this.db
+        .prepare('UPDATE sessions SET channel_type = ?, peer_id = ?, updated_at = ? WHERE session_id = ?')
+        .run(nextChannel, nextPeer, nowMs(this.clock), sessionId);
       row = this.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId);
     }
     return this._hydrateSession(row);

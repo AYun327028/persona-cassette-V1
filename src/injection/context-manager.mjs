@@ -12,7 +12,7 @@
 import { CONTEXT_MODE, DEFAULT_CONFIG, estimateTokens } from '../contracts/types.mjs';
 import { INLINE_PROMPTS } from '../contracts/prompts.mjs';
 import { renderAgentsDocument, renderL1BoardMarkdown } from '../storage/agents-renderer.mjs';
-import { evaluateContextMode } from './mode-engine.mjs';
+import { computeDynamicContextTokens, evaluateContextMode } from './mode-engine.mjs';
 import { SessionMemoryLedger } from './memory-ledger.mjs';
 import {
   advanceAttachmentLifecycle,
@@ -68,8 +68,9 @@ export class ContextManager {
     let effectiveL1Text = session.l1SnapshotText;
     let effectiveL1Version = session.l1VersionSynced || l1Board.version;
 
+    const peerNameResolver = (id, opts) => this.db.resolvePeerDisplayName(id, opts);
     if (decision.refreshL1 || !effectiveL1Text) {
-      effectiveL1Text = renderL1BoardMarkdown(l1Board);
+      effectiveL1Text = renderL1BoardMarkdown(l1Board, { peerNameResolver });
       effectiveL1Version = l1Board.version;
     }
 
@@ -84,6 +85,7 @@ export class ContextManager {
       lockedL1Text: effectiveL1Text,
       l1Version: effectiveL1Version,
       vars: this.db.getAllVars(),
+      peerNameResolver,
       scenario: {
         channelType: session.channelType,
         mode: decision.mode,
@@ -260,11 +262,10 @@ export class ContextManager {
     });
 
     const attachments = this.db.listSessionAttachments(session.sessionId);
-    let dynamicTokens = 0;
-    for (const m of activeMessages) dynamicTokens += estimateTokens(m.content);
-    for (const a of attachments) {
-      dynamicTokens += a.folded ? estimateTokens(a.stub_text) : a.estimated_tokens;
-    }
+    const dynamicTokens = computeDynamicContextTokens(activeMessages, attachments, '', {
+      ledger: session.ledger,
+      mode: decision.mode,
+    });
 
     session.mode = decision.mode;
     session.lastInferenceAt = now;
@@ -311,7 +312,9 @@ export class ContextManager {
 
     // 同步 3：顺风车刷新最新 L1 动态板
     const freshL1 = this.db.getL1Board();
-    const freshL1Text = renderL1BoardMarkdown(freshL1);
+    const freshL1Text = renderL1BoardMarkdown(freshL1, {
+      peerNameResolver: (id, opts) => this.db.resolvePeerDisplayName(id, opts),
+    });
 
     const compactSummary =
       summaryText ||
@@ -345,7 +348,9 @@ export class ContextManager {
     for (const e of entries) {
       const dateStr = e.timestamp ? new Date(e.timestamp).toISOString().slice(0, 10) : '';
       const peerNote =
-        e.peerId && e.peerId !== 'user' && e.peerId !== 'self' ? ` | 来源:${e.peerId}` : '';
+        e.peerId && e.peerId !== 'user' && e.peerId !== 'self'
+          ? ` | 来源:${this.db.resolvePeerDisplayName(e.peerId)}`
+          : '';
       if (e.kind === 'full') {
         const ptr = e.l3Pointer;
         const ptrHint =

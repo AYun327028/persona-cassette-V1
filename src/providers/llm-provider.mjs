@@ -100,8 +100,8 @@ export class HeuristicDemoLLMProvider {
     // 3. 夜间私密日记（自主切分 + 有序叙事 Tag 链）
     const userLines = text
       .split('\n')
-      .filter(l => /\[user\]:/i.test(l))
-      .map(l => l.replace(/^#\d+\s*\([^)]+\)\s*\[user\]:\s*/i, '').trim())
+      .filter(l => /^#\d+\s*\([^)]+\)\s*\[(?!我\]|assistant\])[^\]]+\]:/i.test(l))
+      .map(l => l.replace(/^#\d+\s*\([^)]+\)\s*\[[^\]]+\]:\s*/i, '').trim())
       .filter(Boolean);
     const topic = (userLines[0] || '日常交流').slice(0, 36);
     const detail = userLines.slice(0, 3).join('；').slice(0, 120);

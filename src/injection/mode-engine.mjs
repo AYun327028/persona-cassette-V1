@@ -9,10 +9,30 @@
 
 import { CHANNEL_TYPE, CONTEXT_MODE, DEFAULT_CONFIG, estimateTokens } from '../contracts/types.mjs';
 
-export function computeDynamicContextTokens(activeMessages = [], activeAttachments = [], incomingText = '') {
+export function computeDynamicContextTokens(
+  activeMessages = [],
+  activeAttachments = [],
+  incomingText = '',
+  { ledger = null, mode = CONTEXT_MODE.WORK } = {}
+) {
   let total = estimateTokens(incomingText);
+  const enforceLedger = mode !== CONTEXT_MODE.WORK && ledger !== null && ledger !== undefined;
+  const ledgerMap = ledger || {};
+
   for (const msg of activeMessages) {
     total += estimateTokens(msg.content);
+    // 对齐实际送进模型的 l2Entries 字段（工作模式全留；对话模式仅计当前账本仍在场的条目）
+    if (Array.isArray(msg.l2Entries) && msg.l2Entries.length > 0) {
+      for (const e of msg.l2Entries) {
+        if (enforceLedger) {
+          const st = ledgerMap[e.id]?.state;
+          if (!st || st === 'none') continue;
+          if (e.kind === 'full' && st !== 'full') continue;
+        }
+        total += estimateTokens(e.text);
+      }
+    }
+    // 兼容历史旧字段名
     if (msg.l2BriefBlock) total += estimateTokens(msg.l2BriefBlock);
     if (msg.l2FullBlock) total += estimateTokens(msg.l2FullBlock);
   }
@@ -73,11 +93,13 @@ export function evaluateContextMode({
   }
 
   // === 维度 3：动态上下文实际体量 ===
+  const isWorkChannel = session.channelType === CHANNEL_TYPE.WORK;
   const allAttachments = [...activeAttachments, ...incomingAttachments];
   const dynamicTokens = computeDynamicContextTokens(
     session.activeMessages || [],
     allAttachments,
-    incomingText
+    incomingText,
+    { ledger: session.ledger, mode: isWorkChannel ? CONTEXT_MODE.WORK : session.mode }
   );
 
   const hasHeavyAttachment = allAttachments.some(
@@ -87,7 +109,6 @@ export function evaluateContextMode({
         (att.estimated_tokens || estimateTokens(att.content_text)) >= cfg.heavyAttachmentTokenThreshold)
   );
 
-  const isWorkChannel = session.channelType === CHANNEL_TYPE.WORK;
   const isHeavyVolume = dynamicTokens >= cfg.workModeTokenThreshold;
 
   const mode =

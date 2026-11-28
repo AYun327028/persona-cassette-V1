@@ -15,9 +15,11 @@ import { cosineSimilarity, tokenizeHybrid } from '../providers/embedding-provide
 import {
   buildEnrichedQuery,
   evaluateSilenceGate,
+  expandTextWithAliases,
   resolveAllowedVisibilities,
 } from './silence-gate.mjs';
 import { applyTimetempWarmthFeedback } from './timetemp-memo.mjs';
+import { buildBM25Index } from './bm25.mjs';
 
 function computeTextOverlapScore(textA, textB) {
   const tokA = new Set(tokenizeHybrid(textA));
@@ -50,9 +52,20 @@ export class RecallPipeline {
     const expanded = [];
     const briefs = [];
 
-    // 1. 计算当轮文本向量（若非空白）
+    // 1. 准备联系人别名组 + 当前圈子优先的动态黑话词表（Living Lexicon）
     const cleanInput = String(userText || '').trim();
-    const rawInputVector = cleanInput ? await this.embeddingProvider.embed(cleanInput) : [];
+    const aliasGroups =
+      typeof this.db.getAllEntityAliasGroups === 'function' ? this.db.getAllEntityAliasGroups() : [];
+    const lexiconEntries =
+      typeof this.db.getEffectiveLexiconEntries === 'function'
+        ? this.db.getEffectiveLexiconEntries({ currentScope: session.peerId || 'user' })
+        : [];
+    const expandedInput = cleanInput
+      ? expandTextWithAliases(cleanInput, aliasGroups, lexiconEntries).expandedText
+      : '';
+    const useDenseVector = Boolean(this.embeddingProvider?.isRealSemantic);
+    const rawInputVector =
+      expandedInput && useDenseVector ? await this.embeddingProvider.embed(expandedInput) : [];
 
     // === 步骤 0：对话模式闸门二（延迟焚毁：话题离开 5~10 轮后才焚毁，保留认知连贯）===
     // 工作模式保留所有已准入的简报与详版作判据，不触发焚毁
@@ -64,7 +77,9 @@ export class RecallPipeline {
 
       for (const item of ledger.listPresent()) {
         const diary = this.db.getDiaryById(item.id);
-        const stillOnTopic = diary ? this._isTopicContinuing(cleanInput, rawInputVector, diary) : false;
+        const stillOnTopic = diary
+          ? this._isTopicContinuing(expandedInput || cleanInput, rawInputVector, diary)
+          : false;
 
         if (stillOnTopic) {
           ledger.touchOnTopic(item.id, turnIndex);
@@ -107,7 +122,7 @@ export class RecallPipeline {
         cancelledPrefetches.push({ id: diaryId, reason: 'already_full_in_context' });
         continue;
       }
-      const continuing = this._isTopicContinuing(cleanInput, rawInputVector, diary, {
+      const continuing = this._isTopicContinuing(expandedInput || cleanInput, rawInputVector, diary, {
         recentMessages: session.activeMessages,
       });
       if (!continuing) {
@@ -125,23 +140,64 @@ export class RecallPipeline {
     const hasExplicitDetailAsk =
       /(展开说说|具体怎么|详细说说|具体叮嘱|怎么交代|哪几项|细节是|当时说的|原话是什么)/.test(cleanInput);
     if (hasExplicitDetailAsk) {
-      for (const item of ledger.listPresent()) {
-        if (item.state !== 'brief' || expandedIds.includes(item.id)) continue;
-        const diary = this.db.getDiaryById(item.id);
-        if (!diary) continue;
-        const lexOverlap = computeTextOverlapScore(
-          cleanInput,
-          `${diary.briefCue} ${(diary.tags || []).join(' ')} ${diary.body.slice(0, 120)}`
+      const probeText = expandedInput || cleanInput;
+      const briefItems = ledger
+        .listPresent()
+        .filter(item => item.state === 'brief' && !expandedIds.includes(item.id));
+      const candidateDiaries = briefItems
+        .map(item => this.db.getDiaryById(item.id))
+        .filter(Boolean);
+
+      if (candidateDiaries.length > 0) {
+        // 用全库 BM25 评估追问与账本中 brief 的相关性，避免长口语追问被纯比例 overlap 稀释
+        const allDiaries = this.db.listDiaries({ limit: 500 });
+        const bm25Idx = buildBM25Index(
+          allDiaries.map(d => {
+            const bridge =
+              typeof this.db.getPeerNameAndAliases === 'function'
+                ? this.db.getPeerNameAndAliases(d.peerId).join(' ')
+                : '';
+            return {
+              id: d.id,
+              highSignalText: `${d.briefCue} ${(d.tags || []).join(' ')} ${bridge}`,
+              bodyText: d.body || '',
+            };
+          })
         );
-        const vecSim =
-          diary.embedding && diary.embedding.length === rawInputVector.length
-            ? Math.max(0, cosineSimilarity(rawInputVector, diary.embedding))
-            : 0;
-        if (lexOverlap >= 0.14 || vecSim >= 0.25) {
-          expanded.push(diary);
-          expandedIds.push(diary.id);
-          ledger.markFull(diary.id, turnIndex, { briefText: diary.briefCue, tags: diary.tags });
-          break; // 单次自动升格最多 1 条最相关，严控信噪比
+        const probeTerms = [...new Set(tokenizeHybrid(probeText))];
+
+        let bestDiary = null;
+        let bestScore = 0;
+        for (const diary of candidateDiaries) {
+          const peerBridge =
+            typeof this.db.getPeerNameAndAliases === 'function'
+              ? this.db.getPeerNameAndAliases(diary.peerId).join(' ')
+              : '';
+          const lexOverlap = computeTextOverlapScore(
+            probeText,
+            `${diary.briefCue} ${peerBridge} ${(diary.tags || []).join(' ')} ${diary.body.slice(0, 120)}`
+          );
+          const bm25Score = bm25Idx.scoreDocument(diary.id, probeTerms).normalized;
+          const vecSim =
+            useDenseVector && diary.embedding && diary.embedding.length === rawInputVector.length
+              ? Math.max(0, cosineSimilarity(rawInputVector, diary.embedding))
+              : 0;
+
+          if (lexOverlap >= 0.14 || bm25Score >= 0.25 || vecSim >= 0.25) {
+            const combined = Math.max(bm25Score, vecSim, lexOverlap);
+            if (combined > bestScore) {
+              bestScore = combined;
+              bestDiary = diary;
+            }
+          }
+        }
+        if (bestDiary) {
+          expanded.push(bestDiary);
+          expandedIds.push(bestDiary.id);
+          ledger.markFull(bestDiary.id, turnIndex, {
+            briefText: bestDiary.briefCue,
+            tags: bestDiary.tags,
+          });
         }
       }
     }
@@ -149,22 +205,41 @@ export class RecallPipeline {
     // 清空已消费的待预约队列
     session.pendingPrefetch = [];
 
-    // === 步骤 2：阶段 1 前置防线（沉默门控 + 语境补全 + Peer 隐私防火墙）===
-    const gate = evaluateSilenceGate(cleanInput, { hasPendingPrefetch: pendingPrefetches.length > 0 });
+    // === 步骤 2：阶段 1 前置防线（沉默门控 + 语境补全 + 昵称/动态黑话词表扩展）===
+    const gate = evaluateSilenceGate(cleanInput, {
+      hasPendingPrefetch: pendingPrefetches.length > 0,
+      aliasGroups,
+      lexiconEntries,
+    });
     let backendInfo = { backendName: 'skipped', tier: 0 };
     let rawCandidatesCount = 0;
+    let aliasExpansions = [];
+    let matchedLexiconIds = [];
 
     if (!gate.silent) {
-      const enriched = buildEnrichedQuery(cleanInput, session.activeMessages || [], gate.hasBackref);
-      const queryVector = await this.embeddingProvider.embed(enriched.enrichedText);
+      const enriched = buildEnrichedQuery(cleanInput, session.activeMessages || [], gate.hasBackref, {
+        aliasGroups,
+        lexiconEntries,
+      });
+      aliasExpansions = enriched.addedAliases || [];
+      matchedLexiconIds = enriched.matchedLexiconIds || [];
+      if (matchedLexiconIds.length > 0 && typeof this.db.touchLexiconEntries === 'function') {
+        this.db.touchLexiconEntries(matchedLexiconIds);
+      }
+
+      const queryVector = useDenseVector ? await this.embeddingProvider.embed(enriched.enrichedText) : [];
       const allowedVisibilities = resolveAllowedVisibilities(session.peerId);
 
-      // === 步骤 3：阶段 2 可插拔检索内核 ===
+      // === 步骤 3：阶段 2 可插拔检索内核（默认纯本地 BM25；接真 Embedding API 自动混合）===
       const routeResult = await this.recallRouter.search({
         queryText: enriched.queryText,
         enrichedText: enriched.enrichedText,
         queryVector,
         explicitTerms: enriched.explicitTerms,
+        addedAliases: enriched.addedAliases,
+        matchedEntityNames: enriched.matchedEntityNames,
+        matchedPeerIds: enriched.matchedPeerIds,
+        useDenseVector,
         peerId: session.peerId,
         channelType: session.channelType,
         allowedVisibilities,
@@ -220,6 +295,8 @@ export class RecallPipeline {
       silenceReason: gate.reason,
       backend: backendInfo,
       rawCandidatesCount,
+      aliasExpansions,
+      matchedLexiconIds,
       briefs,
       expanded,
       cancelledPrefetches,
@@ -241,10 +318,14 @@ export class RecallPipeline {
       return true;
     }
     const vecSim =
-      diary.embedding && diary.embedding.length === userVector.length
+      userVector && userVector.length > 0 && diary.embedding && diary.embedding.length === userVector.length
         ? Math.max(0, cosineSimilarity(userVector, diary.embedding))
         : 0;
-    const diaryLex = `${diary.briefCue} ${(diary.tags || []).join(' ')}`;
+    const peerBridge =
+      typeof this.db.getPeerNameAndAliases === 'function'
+        ? this.db.getPeerNameAndAliases(diary.peerId).join(' ')
+        : '';
+    const diaryLex = `${diary.briefCue} ${peerBridge} ${(diary.tags || []).join(' ')}`;
     const lexOverlap = computeTextOverlapScore(trimmed, diaryLex);
 
     // 若本句极短（如“嗯对，就是那个”），结合上一轮助手刚刚回复的语境做轻量辅助
@@ -255,7 +336,10 @@ export class RecallPipeline {
     }
 
     if (lexOverlap >= 0.2) return true;
-    const combined = Math.max(vecSim, vecSim * 0.65 + lexOverlap * 0.35 + contextAssist);
+    const combined =
+      vecSim > 0
+        ? Math.max(vecSim, vecSim * 0.65 + lexOverlap * 0.35 + contextAssist)
+        : lexOverlap + contextAssist;
     return combined >= this.config.topicContinuationMinScore;
   }
 

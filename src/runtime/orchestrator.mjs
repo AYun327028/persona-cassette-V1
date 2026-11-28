@@ -33,7 +33,7 @@ import { TimetempMemoBackend, applyTimetempWarmthFeedback } from '../recall/time
 import { AdaptiveRecallRouter, RiverMemoSlotBackend } from '../recall/rivermemo-slot.mjs';
 import { RecallPipeline } from '../recall/recall-pipeline.mjs';
 import { L1Steward } from '../consolidation/l1-steward.mjs';
-import { DiaryConsolidator } from '../consolidation/diary-consolidator.mjs';
+import { DiaryConsolidator, buildDiaryEmbeddingText } from '../consolidation/diary-consolidator.mjs';
 import { LifecycleManager } from '../consolidation/lifecycle-manager.mjs';
 import { ProactiveAndSocialEngine } from '../consolidation/proactive-social.mjs';
 import { LocalDeterministicEmbeddingProvider } from '../providers/embedding-provider.mjs';
@@ -239,16 +239,45 @@ export class PersonaCassetteRuntime {
 
     // 保存最近一次轮次的完整只读遥测，供极简前端调试面板展示
     this.lastTelemetryBySession = new Map();
+    // 按 sessionId 串行队列锁：保证同一会话并发请求严格按序提交不丢轮次，不同会话完全并发互不等待
+    this._sessionQueues = new Map();
   }
 
   close() {
     this.db.close();
   }
 
+  async _withSessionLock(sessionId, fn) {
+    const key = String(sessionId || 'main');
+    const prev = this._sessionQueues.get(key) || Promise.resolve();
+    let release;
+    const gate = new Promise(resolve => {
+      release = resolve;
+    });
+    const tail = prev.catch(() => {}).then(() => gate);
+    this._sessionQueues.set(key, tail);
+
+    await prev.catch(() => {});
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this._sessionQueues.get(key) === tail) {
+        this._sessionQueues.delete(key);
+      }
+    }
+  }
+
   /**
    * @harness-interface 核心对话入口（前端/外部宿主只需传入原始输入，零逻辑参与）
+   * 同一 sessionId 并发调用自动按序排队，不同 sessionId 互不阻塞。
    */
-  async handleUserTurn({
+  async handleUserTurn(params) {
+    const sessionId = params?.sessionId || 'main';
+    return this._withSessionLock(sessionId, () => this._handleUserTurnUnlocked(params));
+  }
+
+  async _handleUserTurnUnlocked({
     sessionId = 'main',
     channelType = CHANNEL_TYPE.USER_DM,
     peerId = 'user',
@@ -299,7 +328,7 @@ export class PersonaCassetteRuntime {
     let autoCompaction = null;
     let justCompacted = false;
     if (preCheck.shouldCompact && (session.activeMessages || []).length > 2) {
-      autoCompaction = await this.triggerCompaction(sessionId, {
+      autoCompaction = await this._triggerCompactionUnlocked(sessionId, {
         projectId: projectId || sessionId,
         reason: preCheck.compactionReason,
       });
@@ -425,6 +454,71 @@ export class PersonaCassetteRuntime {
         peerId,
       });
     }
+    // 允许她通过 [peer_name] / [peer_nick] / [rel_update] 自主给联系人起名、添加昵称与写印象；
+    // 当称呼或昵称发生变化时，同步刷新相关 L2 日记的存储向量，建立「正式名 <-> 昵称」向量关联
+    if (Array.isArray(directives.relationshipUpdates) && directives.relationshipUpdates.length > 0) {
+      const peersToRefresh = new Set();
+      for (const relUp of directives.relationshipUpdates) {
+        let targetPeerId = peerId;
+        if (relUp.target) {
+          const found = this.db.findRelationshipByNameOrAlias(relUp.target);
+          if (found) targetPeerId = found.peer_id;
+        }
+        if (!targetPeerId) continue;
+
+        const existing = this.db.getRelationship(targetPeerId);
+        const prevKey = JSON.stringify([existing?.display_name || '', existing?.aliases || []]);
+
+        const isUserTarget = targetPeerId === 'user';
+        const updated = this.db.upsertRelationship({
+          peerId: targetPeerId,
+          displayName: isUserTarget
+            ? existing?.display_name || this.db.getUserName()
+            : relUp.displayName || existing?.display_name || '',
+          ...(relUp.aliases !== undefined ? { aliases: relUp.aliases } : {}),
+          ...(relUp.addAliases !== undefined ? { addAliases: relUp.addAliases } : {}),
+          relationType:
+            existing?.relation_type ||
+            (isUserTarget
+              ? 'primary_user'
+              : channelType === CHANNEL_TYPE.A2A
+                ? 'peer_agent'
+                : 'human_friend'),
+          briefSummary: relUp.briefSummary || existing?.brief_summary || '',
+          boundaryNote: existing?.boundary_note || '',
+        });
+
+        const nextKey = JSON.stringify([updated?.display_name || '', updated?.aliases || []]);
+        if (nextKey !== prevKey) {
+          peersToRefresh.add(targetPeerId);
+        }
+      }
+
+      for (const pid of peersToRefresh) {
+        await this.refreshPeerDiaryEmbeddings(pid);
+      }
+    }
+
+    // 允许她通过 [lex: 黑话 = 关联词1,关联词2 | 说明] 随时沉淀/演化小圈子黑话与新梗词表
+    if (Array.isArray(directives.lexiconUpdates) && directives.lexiconUpdates.length > 0) {
+      for (const lexUp of directives.lexiconUpdates) {
+        const effScope =
+          lexUp.scope === 'global'
+            ? 'global'
+            : lexUp.scope === 'local' || lexUp.scope === 'circle'
+              ? peerId || 'user'
+              : lexUp.scope || peerId || 'global';
+        const savedLex = this.db.upsertLexiconEntry({
+          term: lexUp.term,
+          targets: lexUp.targets,
+          scope: effScope,
+          note: lexUp.note,
+        });
+        if (savedLex && this.embeddingProvider?.isRealSemantic) {
+          await this.refreshLexiconDiaryEmbeddings(savedLex.term, savedLex.targets);
+        }
+      }
+    }
 
     // 10. 干净回复无损写入 L3，并提交会话上下文（对话模式剥离 toolTrace，工作模式保留）
     this.db.appendL3Message({
@@ -491,6 +585,8 @@ export class PersonaCassetteRuntime {
         silent: recallReport.silent,
         silenceReason: recallReport.silenceReason,
         backend: recallReport.backend,
+        aliasExpansions: recallReport.aliasExpansions || [],
+        matchedLexiconIds: recallReport.matchedLexiconIds || [],
         briefs: recallReport.briefs.map(b => ({
           id: b.id,
           briefCue: b.briefCue,
@@ -524,7 +620,11 @@ export class PersonaCassetteRuntime {
   /**
    * 显式压缩与瞬间三同步（压缩前归档 + 重置去重账本 + 顺风车刷新 L1）
    */
-  async triggerCompaction(sessionId, { projectId = null, reason = 'manual' } = {}) {
+  async triggerCompaction(sessionId, options = {}) {
+    return this._withSessionLock(sessionId, () => this._triggerCompactionUnlocked(sessionId, options));
+  }
+
+  async _triggerCompactionUnlocked(sessionId, { projectId = null, reason = 'manual' } = {}) {
     const session = this.db.getOrCreateSession(sessionId);
     const now = nowMs(this.clock);
 
@@ -570,8 +670,84 @@ export class PersonaCassetteRuntime {
     return this.db.getUserName();
   }
 
-  exportAgentsMarkdown(sessionId = 'main') {
-    const session = this.db.getOrCreateSession(sessionId);
+  /**
+   * 当联系人新增/更新昵称或改名时，同步刷新关联 L2 日记的存储向量（embedding_json），
+   * 确保旧日记也能通过新昵称高分召回。
+   */
+  async refreshPeerDiaryEmbeddings(peerId) {
+    const names = this.db.getPeerNameAndAliases(peerId).map(n => n.toLowerCase()).filter(n => n.length >= 2);
+    const diaries = this.db.listDiaries({ limit: 500 });
+    let refreshed = 0;
+
+    for (const d of diaries) {
+      const hay = `${d.briefCue} ${(d.tags || []).join(' ')} ${d.body}`.toLowerCase();
+      const related = d.peerId === peerId || names.some(n => hay.includes(n));
+      if (!related) continue;
+
+      const embedSource = buildDiaryEmbeddingText(this.db, {
+        briefCue: d.briefCue,
+        body: d.body,
+        tags: d.tags,
+        peerId: d.peerId,
+      });
+      const embedding = await this.embeddingProvider.embed(embedSource);
+      this.db.updateDiaryEmbedding(d.id, embedding);
+      refreshed += 1;
+    }
+    return { peerId, refreshed };
+  }
+
+  /**
+   * 接入真实外部 Embedding 时，词表新增/演化黑话后同步刷新关联日记存储向量
+   */
+  async refreshLexiconDiaryEmbeddings(term, targets = []) {
+    const probes = [term, ...(targets || [])]
+      .map(x => String(x || '').trim().toLowerCase())
+      .filter(x => x.length >= 2);
+    if (probes.length === 0) return { refreshed: 0 };
+
+    const diaries = this.db.listDiaries({ limit: 500 });
+    let refreshed = 0;
+    for (const d of diaries) {
+      const hay = `${d.briefCue} ${(d.tags || []).join(' ')} ${d.body}`.toLowerCase();
+      if (!probes.some(p => hay.includes(p))) continue;
+      const embedSource = buildDiaryEmbeddingText(this.db, {
+        briefCue: d.briefCue,
+        body: d.body,
+        tags: d.tags,
+        peerId: d.peerId,
+      });
+      const embedding = await this.embeddingProvider.embed(embedSource);
+      this.db.updateDiaryEmbedding(d.id, embedding);
+      refreshed += 1;
+    }
+    return { refreshed };
+  }
+
+  _getReadOnlySessionView(sessionId = 'main', { channelType = CHANNEL_TYPE.USER_DM, peerId = 'user' } = {}) {
+    return (
+      this.db.getSession(sessionId) || {
+        sessionId,
+        channelType,
+        peerId,
+        mode: CONTEXT_MODE.CHAT,
+        lastInferenceAt: 0,
+        l1VersionSynced: 0,
+        l1SnapshotText: '',
+        dynamicTokens: 0,
+        inToolLoop: false,
+        pendingPrefetch: [],
+        ledger: {},
+        activeMessages: [],
+        compactionCount: 0,
+        compactionWarningSent: false,
+        status: 'open',
+      }
+    );
+  }
+
+  exportAgentsMarkdown(sessionId = 'main', previewOverrides = {}) {
+    const session = this._getReadOnlySessionView(sessionId, previewOverrides);
     const l0 = this.db.getL0Sections();
     const l1Board = this.db.getL1Board();
     const relationship =
@@ -584,6 +760,7 @@ export class PersonaCassetteRuntime {
       lockedL1Text: session.l1SnapshotText || null,
       l1Version: session.l1VersionSynced || l1Board.version,
       vars: this.db.getAllVars(),
+      peerNameResolver: (id, opts) => this.db.resolvePeerDisplayName(id, opts),
       scenario: {
         channelType: session.channelType,
         mode: session.mode,
@@ -594,10 +771,10 @@ export class PersonaCassetteRuntime {
   }
 
   /**
-   * 供极简前端调试抽屉只读展示的完整后端状态快照
+   * 供极简前端调试抽屉只读展示的完整后端状态快照（绝不因只读预览创建脏会话行）
    */
   getInspectionSnapshot(sessionId = 'main') {
-    const session = this.db.getOrCreateSession(sessionId);
+    const session = this._getReadOnlySessionView(sessionId);
     const l0 = this.db.getL0Sections();
     const l1 = this.db.getL1Board();
     const l0cThreads = this.db.listL0cThreads();
@@ -630,6 +807,9 @@ export class PersonaCassetteRuntime {
       provider: {
         llm: this.llmProvider.name,
         embedding: this.embeddingProvider.name,
+        recallMode: this.embeddingProvider?.isRealSemantic
+          ? 'hybrid-bm25+embedding+living-lexicon'
+          : 'bm25+living-lexicon',
         activeRecallBackend: this.recallRouter.selectBackend().name,
         activeRecallTier: this.recallRouter.selectBackend().tier,
       },
@@ -657,6 +837,8 @@ export class PersonaCassetteRuntime {
       l0cThreads,
       l1,
       diaries,
+      relationships: this.db.listRelationships(),
+      lexicon: this.db.listLexiconEntries(),
       attachments,
       schedules: this.db.listSchedules(),
       lastHeartbeat: this.db.getLastHeartbeat(),

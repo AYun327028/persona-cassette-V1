@@ -25,7 +25,7 @@ function sha256Short(text) {
 /**
  * 渲染纯文本 L1 三槽黑板（无任何后台机器调试字段）
  */
-export function renderL1BoardMarkdown(l1Board) {
+export function renderL1BoardMarkdown(l1Board, { peerNameResolver = null } = {}) {
   const lines = ['## 即时动态板（L1）'];
 
   const stateText = (l1Board?.stateText || '').trim();
@@ -35,10 +35,15 @@ export function renderL1BoardMarkdown(l1Board) {
   if (feed.length > 0) {
     lines.push('- **今日近况**：');
     for (const item of feed) {
-      const peerHint =
-        item.peer_id && item.peer_id !== 'user' && item.peer_id !== 'self'
-          ? `[${item.peer_id}] `
-          : '';
+      let peerHint = '';
+      if (item.peer_id && item.peer_id !== 'user' && item.peer_id !== 'self') {
+        const fallback = item.source_channel === 'group' ? item.peer_id : '未命名联系人';
+        const display =
+          typeof peerNameResolver === 'function'
+            ? peerNameResolver(item.peer_id, { fallback })
+            : fallback;
+        peerHint = `[${display}] `;
+      }
       lines.push(`  - ${peerHint}${item.content}`);
     }
   } else {
@@ -73,6 +78,7 @@ export function renderAgentsDocument({
   l1Version = 1,
   scenario = null, // { channelType, mode, peerId, relationship, isA2AInitiator }
   vars = { user: 'User' },
+  peerNameResolver = null,
   includeProtocol = true,
 }) {
   const effectiveVars = { user: 'User', ...(vars || {}) };
@@ -123,7 +129,7 @@ export function renderAgentsDocument({
   const dynamicBody =
     lockedL1Text !== null && lockedL1Text !== undefined && lockedL1Text !== ''
       ? lockedL1Text
-      : renderL1BoardMarkdown(l1Board);
+      : renderL1BoardMarkdown(l1Board, { peerNameResolver });
   const dynamicHash = sha256Short(dynamicBody);
   const effectiveVersion = l1Version ?? l1Board?.version ?? 1;
 

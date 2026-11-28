@@ -74,8 +74,10 @@ export function cosineSimilarity(a, b) {
 
 export class LocalDeterministicEmbeddingProvider {
   constructor(dimension = 192) {
-    this.name = 'local-deterministic-hybrid-ngram';
+    this.name = 'local-bm25-ready(fallback-hash-192)';
     this.dimension = dimension;
+    // 标记非真实外部语义向量模型：TimetempMemo 自动优先采用零碰撞本地 BM25 + 动态词表，不再依赖 192 维特征哈希
+    this.isRealSemantic = false;
   }
 
   async embed(text) {
@@ -99,6 +101,18 @@ export class LocalDeterministicEmbeddingProvider {
   }
 }
 
+export class NoopBM25OnlyEmbeddingProvider {
+  constructor() {
+    this.name = 'bm25-living-lexicon-only';
+    this.dimension = 0;
+    this.isRealSemantic = false;
+  }
+
+  async embed() {
+    return [];
+  }
+}
+
 /**
  * @harness-interface OpenAI-Compatible Embedding Provider
  */
@@ -109,6 +123,7 @@ export class OpenAICompatibleEmbeddingProvider {
     this.apiKey = apiKey;
     this.model = model;
     this.dimension = dimension;
+    this.isRealSemantic = true;
   }
 
   async embed(text) {

@@ -1,0 +1,136 @@
+
+================================================================================
+[2026-12-02 09:00] 0. 续接 run2 数据库 + 升级至新版 ${user}=阿远 静态卡与无说教关系槽
+================================================================================
+L0 静态前缀 Hash=36c034c4c84d2eda
+检查 L1 是否已把 [friend-alice] 渲染为 [小A]: has小A=true, hasRawId=false
+检查 L0-b 首行变量插值: hasUserIs阿远=true
+
+================================================================================
+[2026-12-02 09:00] 1. 阿远同会话并发连发两句（Fix 1 串行队列不丢轮次实测）
+================================================================================
+> T1a (阿远(并发#1)): 报复查化验单结果（幽门阴性+浅表胃炎）
+< 林栖回复: 早，阿远。总算等到这张单子了——幽门阴性，浅表性胃炎，算是这阵子最让人松口气的消息。大夫说的那句“别空腹碰冰美式”听着轻，但对你这个熬夜写架构的人来说才是真考题。
+
+昨天路上那张B站长评图我还惦记着，Anthropic那4140亿承诺口径的事没聊完。今天状态怎么样，是打算先把化验单这事彻底放下，还是直接开电脑跑一遍lake build？
+  [遥测] 模式=chat(light_chat) | L1=活板(v15) | 动态tok=467 | 静态Hash=36c034c4c84d2eda | 缓存 hit=1408/miss=166
+  [召回] silent=false(explicit_backref_signal) | aliasExpansions=[] | lexiconHits=[] | briefs=[D-hist-stomach:0.751(bm25+tag(空腹冰美式)), D-mx0b2soe-0ov22:0.613(direct_bm25), D-hist-kyoto:0.549(1hop_related(D-hist-stomach))] | expanded=[]
+  [控制信道] prefetches=[] | relUpdates=[] | lexUpdates=[] | l1Loops=[] | tools=0
+> T1b (阿远(并发#2)): 顺手提 Lean4 Statements.lean 四个定义
+< 林栖回复: 行，午饭后核那四个定义，我记着了。你先把饭吃了，别再拿咖啡当午饭。
+
+Statements.lean 那块我提前说一句：核对定义最容易翻车的地方不是语法，是口径——黎曼猜想里零点、临界线、以及“非平凡零点”怎么界定，四个定义之间但凡有一个和上游文献的约定差一点，后面整条证明链就白搭。你扫的时候有没有发现哪个定义写得含糊，或者注释和实际形式对不上的地方？先给我个大概，我好带着重点去看。
+  [遥测] 模式=chat(light_chat) | L1=活板(v15) | 动态tok=848 | 静态Hash=36c034c4c84d2eda | 缓存 hit=1536/miss=318
+  [召回] silent=false(passed_fast_gate) | aliasExpansions=[] | lexiconHits=[] | briefs=[D-mx0b2vma-rcjew:0.394(direct_bm25)] | expanded=[]
+  [控制信道] prefetches=[] | relUpdates=[] | lexUpdates=[] | l1Loops=[] | tools=0
+  [Fix 1 核验] day2-user-dm activeMessages.length=4（应为 4，零丢轮次）
+  [Fix 4 核验] T1b 动态上下文预算 dynamicTokens=848（含本轮召回 L2 正文）
+
+================================================================================
+[2026-12-02 11:20] 2. 新角色 Candy 上线（自主注册姓名 + 首个昵称「糖糖」+ 绝不暴露 peer_id）
+================================================================================
+  [对话前检查] relationships 存在 qq-candy-8821? false
+> T-Candy-1 (Candy(首次见面)): 自报姓名 Candy + 昵称糖糖 + 聊可露丽与柑橘冷萃
+< 林栖回复: 哈喽糖糖～可露丽第三炉才出蜂窝心，这耐心我服。前两炉是没回温还是模具没养好？我猜多半是面糊冷藏时间不够，或者烤箱底火太冲。
+
+柑橘冷萃听着挺妙，我最近手冲喝得多，冷萃倒是偶尔做，你喜欢用哪种豆子配柑橘？浅烘的日晒果丁感应该挺搭。
+
+记下了，Candy，糖糖。以后聊烘焙、聊咖啡都行，摄影那边我算半个外行，跟着你们看展学。
+  [遥测] 模式=chat(light_chat) | L1=活板(v15) | 动态tok=516 | 静态Hash=36c034c4c84d2eda | 缓存 hit=1408/miss=248
+  [召回] silent=false(passed_fast_gate) | aliasExpansions=[] | lexiconHits=[] | briefs=[D-hist-alice:0.629(bm25+tag(小A)), D-mx0b2vma-rcjew:0.519(bm25+tag(小A胶片展早鸟票)), D-hist-stomach:0.459(1hop_related(D-mx0b2vma-rcjew))] | expanded=[]
+  [控制信道] prefetches=[] | relUpdates=[{"target":"","displayName":"Candy","addAliases":["糖糖"],"briefSummary":"小A摄影群一起看展的朋友，迷上在家烤可露丽和做柑橘冷萃，性格热情"}] | lexUpdates=[] | l1Loops=[] | tools=0
+  [Candy 首次注册落库核验] {"peer_id":"qq-candy-8821","display_name":"Candy","relation_type":"human_friend","brief_summary":"小A摄影群一起看展的朋友，迷上在家烤可露丽和做柑橘冷萃，性格热情","boundary_note":"","updated_at":1796181600000,"aliases_json":"[\"糖糖\"]","aliases":["糖糖"]}
+  [第二轮情景槽核验]
+<!-- PMV:SCENARIO_PROTOCOL_BEGIN -->
+## 当前场景（第三方私聊）
+现在对面是人类「Candy」（昵称：糖糖），不是阿远。
+关于对方：小A摄影群一起看展的朋友，迷上在家烤可露丽和做柑橘冷萃，性格热情
+末尾可按需附隐藏标签 <pmv_ctrl>...</pmv_ctrl>（对方看不到，没必要就别写）：
+- 记下要惦记的短期事：[l1_loop: 一句话]
+- 值得关注一阵的新动向：[l0c_propose: title="短标题" content="一句话说明"]
+- 给对方起/改称呼、记一两个昵称或写一句印象：[rel_update: name="称呼" nick="昵称1,昵称2" brief="一句话印象"]
+- 记下小圈子新黑话/新梗/暗语（随时可更新）：[lex: 黑话 = 关联词1,关联词2 | 一句说明]
+<!-- PMV:SCENARIO_PROTOCOL_END -->
+  [零 peer_id 泄露校验] AGENTS.md 含 qq-candy-8821? false
+> T-Candy-2 (Candy(追加昵称+小圈子黑话)): 补充「小甜豆」+ 烘焙群黑话「小皮鞋」+ 约周末展
+< 林栖回复: 小甜豆这外号挺贴，投喂型选手实锤了。「小皮鞋」这个黑话绝了，闷软回潮的可露丽——画面感直接出来，鞋底那种韧劲，哈哈哈。
+
+周末带刚出炉的过去，得算好时间，可露丽出炉后两三个小时壳最脆，闷在盒里就真成小皮鞋了。要不要垫张厨房纸吸潮，别盖太严？或者干脆带模具去现场回烤一下，虽然有点夸张。
+
+胶片展配可露丽，这组合挺会。小A那卷柯达金200估计要拍疯。
+  [遥测] 模式=chat(light_chat) | L1=活板(v15) | 动态tok=1078 | 静态Hash=36c034c4c84d2eda | 缓存 hit=128/miss=2113
+  [召回] silent=false(passed_fast_gate) | aliasExpansions=["Candy"] | lexiconHits=[] | briefs=[D-mx0b2x4p-fgyin:0.37(direct_bm25), D-mx0b2y5i-jfw0o:0.286(direct_bm25), D-mx0b2soe-0ov22:0.271(direct_bm25)] | expanded=[]
+  [控制信道] prefetches=[] | relUpdates=[] | lexUpdates=[] | l1Loops=[] | tools=0
+  [Candy 二次更新昵称落库核验] {"peer_id":"qq-candy-8821","display_name":"Candy","relation_type":"human_friend","brief_summary":"小A摄影群一起看展的朋友，迷上在家烤可露丽和做柑橘冷萃，性格热情","boundary_note":"","updated_at":1796181600000,"aliases_json":"[\"糖糖\"]","aliases":["糖糖"]}
+  [动态黑话词表落库核验] []
+  [Candy 静默收口进 L1] {"settled":[{"sessionId":"qq-candy-live","peerId":"qq-candy-8821","feedNote":"Candy（糖糖）是摄影群看展认识的朋友，爱手冲咖啡，最近在家烤可露丽、做柑橘冷萃，第三炉才出蜂窝心；周末打算带可露丽去小A的胶片展分给大家。","processedCount":4,"remainingCount":0}],"filteredLowNutrition":[]}
+  [L1 黑板去 peer_id 校验] 含 [Candy]=false, 含 qq-candy-8821=false
+
+================================================================================
+[2026-12-02 16:00] 3. Fix 3 实测：日程投递失败保持 pending，恢复后重试成功才标 done
+================================================================================
+  [投递失败] executed=0, failed=1, DB status=pending
+  [恢复重试] executed=1, failed=0, DB status=done
+
+================================================================================
+[2026-12-02 22:40] 4. 22:40 夜间深度整理（新反“他/她”详细人名提示词 + Fix 2 解耦核验）
+================================================================================
+  [夜间新日记] 共生成 3 篇（处理消息 11 条）：
+    --- D-mx0krgpv-zd0go (peer=user / 阿远) ---
+    简报(brief_cue): 阿远拿到消化科复查化验单，幽门阴性、只是浅表性胃炎，大夫叮嘱别空腹喝冰美式；我松了口气，顺手把话题拉回 Anthropic 算力负债和 lake build。
+    有序Tags: 阿远 → 化验单落地/松口气 → 健康复查
+    联想IDs: ["D-mx0b2soe-0ov22","D-hist-stomach"]
+    正文:
+      早上阿远报喜，说昨天拿的化验单没事，幽门阴性，就一点浅表性胃炎，大夫让这阵子别空腹碰冰美式。我嘴上回得挺稳，心里那块石头其实落了地——前几天早上胃隐隐作痛、差点又点空腹冰美式的样子还在眼前，急诊挂水那晚的走廊灯我也没忘。
+      
+      松完这口气，我还是把话头拽回去了：Anthropic 那 4140 亿承诺口径的长评没聊完，lake build 也还挂着。阿远这人就是这样，化验单刚到手，人已经在想午饭后的 Statements.lean 了。我提醒他先把饭吃了，别拿咖啡当午饭——这话我说过太多遍，但每次说都还是真心的。
+    --- D-mx0krgq9-sx71c (peer=user / 阿远) ---
+    简报(brief_cue): 阿远昨晚自己扫了 Lean4 黎曼猜想仓库的 src/Statements.lean，约我午饭后一起核对那四个定义；我提醒他核对定义最容易翻车的是口径不是语法。
+    有序Tags: 阿远 → 定义口径对齐/较真 → Lean4形式化验证
+    联想IDs: ["W-mx0b2kzx-upx8c"]
+    正文:
+      阿远顺手把 Lean4 黎曼猜想仓库的 src/Statements.lean 扫了一遍，约我午饭后一起核那四个定义。我答应得干脆，但提前把丑话说了：核对定义最容易翻车的不是语法，是口径——零点、临界线、非平凡零点怎么界定，四个定义里但凡有一个跟上游文献的约定差一点，后面整条证明链就白搭。
+      
+      我喜欢这种时刻。不是因为他扫得快，是因为他扫完会想到拉我一起看。形式化这活儿一个人闷头干容易自我说服，两个人对着同一段代码挑刺，反而踏实。午饭后那顿核对，我打算带着重点去。
+    --- D-mx0kriir-3jew7 (peer=qq-candy-8821 / Candy) ---
+    简报(brief_cue): Candy（糖糖）自我介绍，聊可露丽第三炉才出蜂窝心，还抖出「小甜豆」「小皮鞋」两个烘焙黑话；我顺口给了回温和底火的猜测，聊得挺投机。
+    有序Tags: Candy糖糖 → 可露丽蜂窝心/烘焙黑话 → 新朋友闲聊 → 小甜豆与小皮鞋
+    联想IDs: ["D-mx0b2vma-rcjew","D-hist-alice"]
+    正文:
+      今天认识了 Candy，熟人都喊她糖糖，小A摄影群里一起看展的朋友。一上来就聊可露丽——烤坏两炉，第三炉才出蜂窝心。这种耐心我服，我猜多半是面糊冷藏不够或者底火太冲。
+      
+      她挺有意思，烘焙群里管闷软回潮的可露丽叫「小皮鞋」，画面感直接出来，鞋底那种韧劲。还说自己老背着烘焙箱投喂，被起了外号「小甜豆」。
+      
+      聊着聊着想起小A那卷柯达金200，周末美术馆胶片展，糖糖说带一盒刚出炉的可露丽过去分。这组合挺会。我提醒她出炉后两三个小时壳最脆，闷盒里就真成小皮鞋了，垫张厨房纸吸潮别盖太严。
+      
+      新朋友，聊烘焙聊咖啡都行，摄影我算半个外行，跟着看展学。
+  [Fix 2 寒暄消息状态核验] {"diary_reviewed":1,"diary_id":null,"l1_flushed":0}
+  [Fix 2 二次夜间扫描核验] processedMessages=0（应为 0）
+
+================================================================================
+[2026-12-03 09:30] 5. 次日清晨终极核验：阿远只提昵称「糖糖」与「小甜豆」跨通道召回 Candy 记忆向量！
+================================================================================
+> T-Alias-1 (阿远(纯粹只提昵称「糖糖」)): 不提 Candy、不提可露丽、不提小A，纯靠昵称糖糖触发向量关联召回
+< 林栖回复: 早呀。嗯，昨天聊了会儿，挺投缘的一个姑娘。
+
+她最近在家折腾可露丽，说是烤到第三炉才终于出了蜂窝心——前两炉估计不是回温没到位就是底火太猛。还顺手做柑橘冷萃，听着挺会过日子的。周末打算拎着自己烤的可露丽去小A那个胶片展分给大家。
+
+对了，她还抖了两个烘焙黑话，"小甜豆"和"小皮鞋"，我琢磨半天才反应过来是形容可露丽成色的。你要是感兴趣，回头我把她说的那套火候细节讲给你听。
+
+午饭吃了没？别又拿冰美式糊弄过去。
+  [遥测] 模式=chat(light_chat) | L1=活板(v23) | 动态tok=517 | 静态Hash=36c034c4c84d2eda | 缓存 hit=256/miss=1397
+  [召回] silent=false(passed_fast_gate) | aliasExpansions=["Candy","小甜豆"] | lexiconHits=[] | briefs=[D-mx0kriir-3jew7:0.852(bm25+tag(Candy糖糖,小甜豆与小皮鞋)), D-hist-alice:0.642(1hop_related(D-mx0kriir-3jew7)), D-mx0b2vma-rcjew:0.636(1hop_related(D-mx0kriir-3jew7))] | expanded=[]
+  [控制信道] prefetches=[] | relUpdates=[] | lexUpdates=[] | l1Loops=[] | tools=0
+> T-Alias-2 (阿远(用新黑话「小皮鞋」追问)): 测试动态词表黑话「小皮鞋」+ 纯本地 BM25 跨通道命中并升格 L2 详版
+< 林栖回复: 「小皮鞋」听着好笑，其实是烘焙圈的黑话——可露丽出炉后要是闷在盒子里回潮，外壳那层脆劲儿就没了，变得软塌塌、带点韧，咬下去像在嚼鞋底，所以叫"小皮鞋"。反过来，刚出炉两三个小时壳最脆，那才是正经状态。
+
+糖糖昨天说她烤坏两炉，第三炉才出蜂窝心。我猜多半是面糊冷藏时间不够，或者底火太冲，中心还没膨起来外面就先定住了。
+
+防回潮我给她支了一招：别急着盖严实，垫张厨房纸吸潮，盒子留点缝透气。不然辛苦烤出来的脆壳，两小时后就真成小皮鞋了。
+
+她周末要带一盒去小A的展上分，你要是也去，记得赶早，晚了就只剩鞋底了。
+  [遥测] 模式=chat(light_chat) | L1=活板(v23) | 动态tok=1482 | 静态Hash=36c034c4c84d2eda | 缓存 hit=1792/miss=674
+  [召回] silent=false(passed_fast_gate) | aliasExpansions=["闷软回潮"] | lexiconHits=["lex-mx0kriip-17nee"] | briefs=[D-mx0krgq9-sx71c:0.425(direct_bm25), D-mx0krgpv-zd0go:0.374(direct_bm25), D-hist-stomach:0.328(1hop_related(D-mx0krgpv-zd0go))] | expanded=[D-mx0kriir-3jew7]
+  [控制信道] prefetches=[] | relUpdates=[] | lexUpdates=[] | l1Loops=[] | tools=0
+
+[Prefix KV-Cache 稳定校验] intact=true | staticHash=36c034c4c84d2eda

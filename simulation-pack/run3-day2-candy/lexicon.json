@@ -1,0 +1,35 @@
+[
+  {
+    "id": "lex-mx0krgq7-6tvn1",
+    "term": "Statements.lean",
+    "term_lower": "statements.lean",
+    "targets_json": "[\"Lean4\",\"黎曼猜想\",\"定义口径\"]",
+    "scope": "user",
+    "note": "黎曼猜想仓库里存放形式化陈述的文件，四个核心定义都在这里，核对时重点看口径是否与上游文献一致。",
+    "hit_count": 0,
+    "last_used_at": 0,
+    "created_at": 1796222400000,
+    "updated_at": 1796222400000,
+    "targets": [
+      "Lean4",
+      "黎曼猜想",
+      "定义口径"
+    ]
+  },
+  {
+    "id": "lex-mx0kriip-17nee",
+    "term": "小皮鞋",
+    "term_lower": "小皮鞋",
+    "targets_json": "[\"可露丽\",\"闷软回潮\"]",
+    "scope": "qq-candy-8821",
+    "note": "烘焙群黑话，指回潮后闷软发韧的可露丽，像鞋底。",
+    "hit_count": 1,
+    "last_used_at": 1796261580000,
+    "created_at": 1796222400000,
+    "updated_at": 1796222400000,
+    "targets": [
+      "可露丽",
+      "闷软回潮"
+    ]
+  }
+]

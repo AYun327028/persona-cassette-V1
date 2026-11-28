@@ -92,7 +92,89 @@ function extractDirectivesFromText(blockText, directives) {
       continue;
     }
 
-    // 5. [session_end]
+    // 5. [peer_name: 称呼] / [peer_nick: 昵称1,昵称2] / [rel_update: name="称呼" nick="昵称1,昵称2" brief="印象"]
+    const peerNameMatch = /^peer_name\s*:\s*(.+)$/i.exec(inner);
+    if (peerNameMatch) {
+      const name = peerNameMatch[1].trim().replace(/^["']|["']$/g, '');
+      if (name) {
+        directives.relationshipUpdates.push({ displayName: name });
+      }
+      continue;
+    }
+
+    const peerNickMatch = /^peer_nick\s*:\s*(.+)$/i.exec(inner);
+    if (peerNickMatch) {
+      const nicks = peerNickMatch[1]
+        .split(/[,，、/|；;]+/)
+        .map(s => s.trim().replace(/^["']|["']$/g, ''))
+        .filter(Boolean);
+      if (nicks.length > 0) {
+        directives.relationshipUpdates.push({ addAliases: nicks });
+      }
+      continue;
+    }
+
+    const relMatch = /^rel_update\s*:\s*(.+)$/i.exec(inner);
+    if (relMatch) {
+      const kv = parseKeyValues(relMatch[1]);
+      const splitList = raw =>
+        String(raw || '')
+          .split(/[,，、/|；;]+/)
+          .map(s => s.trim())
+          .filter(Boolean);
+      const addAliases = splitList(kv.nick || kv.nickname || kv.aliases);
+      const replaceAliases = kv.set_nick ? splitList(kv.set_nick) : undefined;
+      if (kv.name || kv.brief || addAliases.length > 0 || replaceAliases !== undefined) {
+        directives.relationshipUpdates.push({
+          target: kv.target || '',
+          displayName: kv.name || '',
+          ...(addAliases.length > 0 ? { addAliases } : {}),
+          ...(replaceAliases !== undefined ? { aliases: replaceAliases } : {}),
+          briefSummary: kv.brief || '',
+        });
+      }
+      continue;
+    }
+
+    // 6. [lex: 黑话 = 关联词1,关联词2 | 一句说明] 或 [lex: term="..." to="..." scope="local|global" note="..."]
+    const lexMatch = /^lex\s*:\s*(.+)$/i.exec(inner);
+    if (lexMatch) {
+      const body = lexMatch[1].trim();
+      const splitTargets = raw =>
+        String(raw || '')
+          .split(/[,，、/|；;]+/)
+          .map(s => s.trim())
+          .filter(Boolean);
+
+      if (/\bterm\s*=/.test(body)) {
+        const kv = parseKeyValues(body);
+        const targets = splitTargets(kv.to || kv.targets || kv.aliases);
+        if (kv.term && targets.length > 0) {
+          directives.lexiconUpdates.push({
+            term: kv.term.trim(),
+            targets,
+            scope: kv.scope || '',
+            note: kv.note || '',
+          });
+        }
+      } else {
+        // 自然格式：黑话 = 关联词1,关联词2 | 可选说明
+        const [mainPart, ...noteParts] = body.split('|');
+        const note = noteParts.join('|').trim();
+        const eqIdx = mainPart.search(/=|->|→|：|:/);
+        if (eqIdx > 0) {
+          const term = mainPart.slice(0, eqIdx).trim().replace(/^["'「」『』]+|["'「」『』]+$/g, '');
+          const right = mainPart.slice(eqIdx).replace(/^(=|->|→|：|:)\s*/, '').trim();
+          const targets = splitTargets(right);
+          if (term && targets.length > 0) {
+            directives.lexiconUpdates.push({ term, targets, scope: '', note });
+          }
+        }
+      }
+      continue;
+    }
+
+    // 7. [session_end]
     if (/^session_end$/i.test(inner)) {
       directives.sessionEnd = true;
     }
@@ -106,6 +188,8 @@ export function parseAndStripControlChannel(rawText) {
     attachments: [],
     l1Loops: [],
     l0cProposals: [],
+    relationshipUpdates: [],
+    lexiconUpdates: [],
     sessionEnd: false,
   };
   const rawBlocks = [];
@@ -119,7 +203,7 @@ export function parseAndStripControlChannel(rawText) {
 
   // 2. 容错剥离游离在正文末尾或独立行中的已知指令标签
   const strayDirectiveLineRe =
-    /^\s*(\[(?:prefetch\s*:[^\]]+|att\s*:[^\]]+|l1_loop\s*:[^\]]+|l0c_propose\s*:[^\]]+|session_end)\]\s*)+$/gim;
+    /^\s*(\[(?:prefetch\s*:[^\]]+|att\s*:[^\]]+|l1_loop\s*:[^\]]+|l0c_propose\s*:[^\]]+|peer_name\s*:[^\]]+|peer_nick\s*:[^\]]+|rel_update\s*:[^\]]+|lex\s*:[^\]]+|session_end)\]\s*)+$/gim;
   cleaned = cleaned.replace(strayDirectiveLineRe, line => {
     rawBlocks.push(line.trim());
     extractDirectivesFromText(line, directives);

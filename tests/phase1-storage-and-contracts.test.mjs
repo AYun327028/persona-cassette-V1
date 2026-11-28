@@ -67,6 +67,7 @@ test('Phase 1: AGENTS.md 物理隔离铁律 — L1 大幅变动时 L0 静态前�
       l0: db.getL0Sections(),
       l1Board: db.getL1Board(),
       vars,
+      peerNameResolver: (id, opts) => db.resolvePeerDisplayName(id, opts),
       scenario: {
         channelType: 'third_party_dm',
         peerId: 'friend-alice',
@@ -74,7 +75,10 @@ test('Phase 1: AGENTS.md 物理隔离铁律 — L1 大幅变动时 L0 静态前�
       },
     });
     assert.ok(docFriend.protocolSection.includes('现在对面是人类「小A」，不是阿远。'));
-    assert.ok(docFriend.protocolSection.includes('别把阿远的私事说漏嘴'));
+    assert.equal(docFriend.protocolSection.includes('friend-alice'), false, '不应把底层 peer_id 暴露给模型');
+    assert.equal(docFriend.protocolSection.includes('说漏嘴'), false, '不应替 User 说教隐私提醒');
+    assert.equal(docFriend.protocolSection.includes('隐私'), false, '不应替 User 说教隐私提醒');
+    assert.ok(docFriend.protocolSection.includes('[rel_update:'), '应允许她自行命名/更新关系印象');
     assert.equal(docFriend.protocolSection.includes('User'), false);
     assert.equal(docFriend.protocolSection.includes('session_end'), false);
 
@@ -82,10 +86,12 @@ test('Phase 1: AGENTS.md 物理隔离铁律 — L1 大幅变动时 L0 静态前�
       l0: db.getL0Sections(),
       l1Board: db.getL1Board(),
       vars,
+      peerNameResolver: (id, opts) => db.resolvePeerDisplayName(id, opts),
       scenario: { channelType: 'a2a', peerId: 'agent-nova', isA2AInitiator: true },
     });
-    assert.ok(docA2A.protocolSection.includes('现在对面是 Agent「agent-nova」，不是阿远。'));
-    assert.ok(docA2A.protocolSection.includes('不外泄阿远的个人隐私'));
+    assert.ok(docA2A.protocolSection.includes('现在对面是 Agent「一位尚未命名的同行 Agent」，不是阿远。'));
+    assert.equal(docA2A.protocolSection.includes('agent-nova'), false, '未命名时不应直接暴露底层 peer_id');
+    assert.equal(docA2A.protocolSection.includes('隐私'), false, '不应替 User 说教隐私提醒');
     assert.equal(docA2A.protocolSection.includes('User'), false);
     assert.ok(docA2A.protocolSection.includes('[session_end]'));
   } finally {
@@ -102,6 +108,8 @@ test('Phase 1: 主模型零阻塞控制信道解析与彻底剥离', () => {
     '[att:A2 mode=topic ttl=5 stub="体检报告关键指标"]',
     '[l1_loop: 今晚 9 点提醒吃药]',
     '[l0c_propose: title="控制作息" content="近期连续熬夜，持续留意睡眠节奏"]',
+    '[peer_name: 小A]',
+    '[rel_update: name="阿青" brief="爱拍胶片的朋友"]',
     '[session_end]',
     '</pmv_ctrl>',
   ].join('\n');
@@ -118,5 +126,9 @@ test('Phase 1: 主模型零阻塞控制信道解析与彻底剥离', () => {
   assert.equal(parsed.directives.attachments[1].ttl, 5);
   assert.deepEqual(parsed.directives.l1Loops, ['今晚 9 点提醒吃药']);
   assert.equal(parsed.directives.l0cProposals[0].title, '控制作息');
+  assert.equal(parsed.directives.relationshipUpdates.length, 2);
+  assert.equal(parsed.directives.relationshipUpdates[0].displayName, '小A');
+  assert.equal(parsed.directives.relationshipUpdates[1].displayName, '阿青');
+  assert.equal(parsed.directives.relationshipUpdates[1].briefSummary, '爱拍胶片的朋友');
   assert.equal(parsed.directives.sessionEnd, true);
 });

@@ -149,7 +149,7 @@ test('Phase 3: TimetempMemo 完整验证 — 沉默门控 / 中文1跳联想 / �
     assert.ok(laterTemp < db.getDiaryById('D-kyoto').temperature);
     assert.ok(laterTemp >= 0.15);
 
-    // 6. 多主体 Peer 隐私防火墙：与朋友 friend-alice 聊京都，绝不泄露 User 的 D-kyoto 私密日记！
+    // 6. 记忆完整知情权：与第三方对话时 AI 依然有权访问自己全部记忆（绝不锁闭 D-kyoto），同时正常浮现 D-friend-shared
     const sFriend = db.getOrCreateSession('f1', { channelType: 'third_party_dm', peerId: 'friend-alice' });
     const friendRes = await pipeline.executeForTurn({
       session: sFriend,
@@ -158,7 +158,7 @@ test('Phase 3: TimetempMemo 完整验证 — 沉默门控 / 中文1跳联想 / �
       now: fakeNow,
     });
     const friendIds = friendRes.briefs.map(b => b.id);
-    assert.equal(friendIds.includes('D-kyoto'), false, '绝不能向第三方泄露 User 私密日记');
+    assert.ok(friendIds.includes('D-kyoto'), 'AI 有权访问自己全部经历，不应被上锁屏蔽');
     assert.ok(friendIds.includes('D-friend-shared'));
 
     // 7. Tier 2 RiverMemo + Timetemp 可插拔升维插槽验证

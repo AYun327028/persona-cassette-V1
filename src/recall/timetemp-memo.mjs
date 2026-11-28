@@ -14,6 +14,7 @@
 
 import { DEFAULT_CONFIG, clamp } from '../contracts/types.mjs';
 import { cosineSimilarity, tokenizeHybrid } from '../providers/embedding-provider.mjs';
+import { buildBM25Index } from './bm25.mjs';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
@@ -34,9 +35,19 @@ export function computeCurrentTemperature(storedTemp, lastWarmedAt, now, config 
 /**
  * 计算有序 Tag 命中得分（带 IDF 枢纽惩罚 + 头部专名位置轻加权）
  */
-function scoreOrderedTags(diaryTags, queryText, queryTermsSet, tagDfMap, totalDiaries) {
+function scoreOrderedTags(
+  diaryTags,
+  queryText,
+  queryTermsSet,
+  tagDfMap,
+  totalDiaries,
+  matchedEntityNames = []
+) {
   if (!diaryTags || diaryTags.length === 0) return { score: 0, matchedTags: [] };
   const lowerQuery = String(queryText || '').toLowerCase();
+  const lowerEntities = (matchedEntityNames || [])
+    .map(n => String(n || '').trim().toLowerCase())
+    .filter(n => n.length >= 2);
   const total = Math.max(1, totalDiaries);
 
   let weightedHits = 0;
@@ -67,6 +78,10 @@ function scoreOrderedTags(diaryTags, queryText, queryTermsSet, tagDfMap, totalDi
         const ratio = overlap / tagTokens.length;
         if (ratio >= 0.5) hitStrength = ratio * 0.85;
       }
+      // 昵称/正式名实体桥接：若复合 Tag 包含已命中的联系人正式名或昵称（如「Candy法式烘焙」）
+      if (hitStrength === 0 && lowerEntities.some(en => lowerTag.includes(en))) {
+        hitStrength = 0.85;
+      }
     }
 
     if (hitStrength > 0) {
@@ -94,8 +109,11 @@ export class TimetempMemoBackend {
     const cfg = this.config;
     const {
       enrichedText,
-      queryVector,
+      queryVector = [],
       explicitTerms = [],
+      addedAliases = [],
+      matchedEntityNames = [],
+      useDenseVector = false,
       peerId = 'user',
       allowedVisibilities,
       now = Date.now(),
@@ -112,20 +130,56 @@ export class TimetempMemoBackend {
     const totalDiaries = Math.max(diaries.length, this.db.countDiaries());
     const tagDfMap = this.db.getTagDocumentFrequencies();
     const queryTermsSet = new Set(explicitTerms);
+    const boostedTerms = new Set(tokenizeHybrid((addedAliases || []).join(' ')));
     const diaryMap = new Map(diaries.map(d => [d.id, d]));
 
-    // === 1. 直达种子层：向量 + 有序 Tag(IDF) ===
+    // 构建零碰撞分域 Okapi BM25 索引（默认直接替代 192 维特征哈希；接真 Embedding API 时作混合检索）
+    const bm25Docs = diaries.map(d => {
+      const peerAliasBridge =
+        typeof this.db.getPeerNameAndAliases === 'function'
+          ? this.db.getPeerNameAndAliases(d.peerId).join(' ')
+          : '';
+      return {
+        id: d.id,
+        highSignalText: `${d.briefCue} ${(d.tags || []).join(' ')} ${peerAliasBridge}`,
+        bodyText: d.body || '',
+      };
+    });
+    const bm25 = buildBM25Index(bm25Docs);
+
+    // === 1. 直达种子层：纯本地 BM25（或混合真 Embedding）+ 有序 Tag(IDF) + 词面补充 ===
     const scoredMap = new Map();
 
     for (const diary of diaries) {
-      const vecSim =
-        diary.embedding && diary.embedding.length === queryVector.length
-          ? Math.max(0, cosineSimilarity(queryVector, diary.embedding))
-          : 0;
-      const tagRes = scoreOrderedTags(diary.tags, enrichedText, queryTermsSet, tagDfMap, totalDiaries);
+      const bm25Res = bm25.scoreDocument(diary.id, explicitTerms, { boostedTerms });
+      const hasDense =
+        Boolean(useDenseVector) &&
+        Array.isArray(queryVector) &&
+        queryVector.length > 0 &&
+        Array.isArray(diary.embedding) &&
+        diary.embedding.length === queryVector.length;
+      const vecSim = hasDense ? Math.max(0, cosineSimilarity(queryVector, diary.embedding)) : 0;
 
-      // 词面文本轻补充（捕获正文或简报里的强专名命中）
-      const cueLower = `${diary.briefCue} ${diary.body.slice(0, 180)}`.toLowerCase();
+      // 无外部 Embedding 时纯用零碰撞 BM25；接入外部真实 Embedding 时 BM25 与向量互补融合
+      const primaryScore = hasDense
+        ? clamp(Math.max(vecSim, bm25Res.normalized) * 0.65 + Math.min(vecSim, bm25Res.normalized) * 0.35, 0, 1)
+        : bm25Res.normalized;
+
+      const tagRes = scoreOrderedTags(
+        diary.tags,
+        enrichedText,
+        queryTermsSet,
+        tagDfMap,
+        totalDiaries,
+        matchedEntityNames
+      );
+
+      // 词面文本轻补充（捕获正文、简报以及该联系人当前登记的正式名/昵称桥接）
+      const peerAliasBridge =
+        typeof this.db.getPeerNameAndAliases === 'function'
+          ? this.db.getPeerNameAndAliases(diary.peerId).join(' ')
+          : '';
+      const cueLower = `${diary.briefCue} ${peerAliasBridge} ${diary.body.slice(0, 180)}`.toLowerCase();
       const cueTokens = tokenizeHybrid(cueLower);
       let lexHits = 0;
       for (const t of queryTermsSet) {
@@ -134,17 +188,21 @@ export class TimetempMemoBackend {
       const lexScore =
         queryTermsSet.size > 0 ? clamp(lexHits / Math.min(queryTermsSet.size, 8), 0, 1) : 0;
 
-      // 组合基础相关性 [0, 1]
-      const baseRelevance = clamp(vecSim * 0.50 + tagRes.score * 0.35 + lexScore * 0.15, 0, 1);
+      // 组合基础相关性 [0, 1]（保持既有权重结构不变）
+      const baseRelevance = clamp(primaryScore * 0.50 + tagRes.score * 0.35 + lexScore * 0.15, 0, 1);
       const currentTemp = computeCurrentTemperature(diary.temperature, diary.lastWarmedAt, now, cfg);
 
       if (baseRelevance > 0.05) {
+        const modeTag = hasDense ? 'hybrid' : 'bm25';
         scoredMap.set(diary.id, {
           diary,
           baseRelevance,
           temperature: currentTemp,
           finalScore: baseRelevance * (1 + cfg.timetempAlpha * currentTemp),
-          matchReason: tagRes.matchedTags.length > 0 ? `direct+tag(${tagRes.matchedTags.slice(0, 2).join(',')})` : 'direct_vector',
+          matchReason:
+            tagRes.matchedTags.length > 0
+              ? `${modeTag}+tag(${tagRes.matchedTags.slice(0, 2).join(',')})`
+              : `direct_${modeTag}`,
           viaDiaryId: null,
         });
       }

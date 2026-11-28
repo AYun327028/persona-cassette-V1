@@ -52,14 +52,34 @@ export class ProactiveAndSocialEngine {
   }
 
   /**
-   * 1. 自主日程表执行器：到点按明确目的收尾并写入 L1 小记
+   * 1. 自主日程表执行器：先确保宿主投递成功，再标为 done 并写入 L1 小记；投递失败保持 pending 等待重试。
    */
   async runDueSchedules({ now = nowMs(this.db.clock) } = {}) {
     const due = this.db.listDueSchedules(now);
     const executed = [];
+    const failed = [];
 
     for (const sch of due) {
       const note = `[日程完成] ${sch.purpose}`;
+      if (this.harnessAdapter?.onProactiveMessage) {
+        try {
+          await this.harnessAdapter.onProactiveMessage({
+            channelType: CHANNEL_TYPE.SCHEDULE,
+            peerId: sch.peer_id || 'user',
+            sessionId: `schedule-${sch.id}`,
+            text: `按约定提醒/跟进：${sch.purpose}`,
+            reason: 'scheduled_intent',
+          });
+        } catch (err) {
+          failed.push({
+            id: sch.id,
+            purpose: sch.purpose,
+            error: err?.message || String(err),
+          });
+          continue; // 投递失败保留 pending，不标记 done，不写完成小记
+        }
+      }
+
       this.db.completeSchedule(sch.id, note);
       await this.l1Steward.recordDirectNote({
         slot: L1_SLOT.FEED,
@@ -68,20 +88,10 @@ export class ProactiveAndSocialEngine {
         peerId: sch.peer_id || 'user',
         priority: 1,
       });
-
-      if (this.harnessAdapter?.onProactiveMessage) {
-        await this.harnessAdapter.onProactiveMessage({
-          channelType: CHANNEL_TYPE.SCHEDULE,
-          peerId: sch.peer_id || 'user',
-          sessionId: `schedule-${sch.id}`,
-          text: `按约定提醒/跟进：${sch.purpose}`,
-          reason: 'scheduled_intent',
-        });
-      }
       executed.push({ id: sch.id, purpose: sch.purpose, note });
     }
 
-    return { executed };
+    return { executed, failed };
   }
 
   /**
@@ -234,17 +244,28 @@ export class ProactiveAndSocialEngine {
       }
 
       const peerId = msgs[0].peer_id || 'friend';
-      const substantive = msgs.filter(m => !LOW_NUTRITION_DM_RE.test(String(m.content || '').trim()));
+      const peerDisplay = this.db.resolvePeerDisplayName(peerId, { fallback: '未命名朋友' });
+      const lowNutrition = [];
+      const substantive = [];
+      for (const m of msgs) {
+        if (LOW_NUTRITION_DM_RE.test(String(m.content || '').trim())) {
+          lowNutrition.push(m);
+        } else {
+          substantive.push(m);
+        }
+      }
 
       if (substantive.length === 0) {
         // 纯互道早安/互发表情包：过滤不进 L1，保留 L3 底片即可
-        this.db.markL3MessagesL1Flushed(msgs.map(m => m.id));
+        this.db.markL3MessagesL1Flushed(lowNutrition.map(m => m.id));
         filteredLowNutrition.push({ sessionId, peerId, count: msgs.length });
         continue;
       }
 
-      const summary = await this.l1Steward._compressMessagesNeutral(substantive, {
-        channelLabel: `朋友私聊(${peerId})`,
+      // 批处理铁律：只标记实际送去压水的 batch（加已筛掉的低营养项），超批留待下次
+      const batch = substantive.slice(0, 40);
+      const summary = await this.l1Steward._compressMessagesNeutral(batch, {
+        channelLabel: `朋友私聊(${peerDisplay})`,
         allowLoops: false,
       });
 
@@ -257,8 +278,17 @@ export class ProactiveAndSocialEngine {
           priority: 0,
         });
       }
-      this.db.markL3MessagesL1Flushed(msgs.map(m => m.id));
-      settled.push({ sessionId, peerId, feedNote: summary.feedNote });
+      this.db.markL3MessagesL1Flushed([
+        ...lowNutrition.map(m => m.id),
+        ...batch.map(m => m.id),
+      ]);
+      settled.push({
+        sessionId,
+        peerId,
+        feedNote: summary.feedNote,
+        processedCount: batch.length,
+        remainingCount: Math.max(0, substantive.length - batch.length),
+      });
     }
 
     return { settled, filteredLowNutrition };
@@ -285,12 +315,13 @@ export class ProactiveAndSocialEngine {
     }
 
     // 结算本方日记并把简述写入 L1 流动槽
+    const peerDisplay = this.db.resolvePeerDisplayName(peerId, { fallback: '未命名同行' });
     const diaryResult = await this.diaryConsolidator.runNightlyPersonalDiary({ now, sessionId });
     const created = diaryResult.createdDiaries[0] || null;
     if (created) {
       await this.l1Steward.recordDirectNote({
         slot: L1_SLOT.FEED,
-        content: `[与 ${peerId} 交流结束] ${created.briefCue}`,
+        content: `[与 ${peerDisplay} 交流结束] ${created.briefCue}`,
         sourceChannel: CHANNEL_TYPE.A2A,
         peerId,
         sourceDiaryId: created.id,
@@ -327,12 +358,13 @@ export class ProactiveAndSocialEngine {
       if (now - lastAt < this.config.a2aOrphanTimeoutMs) continue;
 
       const peerId = msgs[0].peer_id || 'peer-agent';
+      const peerDisplay = this.db.resolvePeerDisplayName(peerId, { fallback: '未命名同行' });
       const diaryResult = await this.diaryConsolidator.runNightlyPersonalDiary({ now, sessionId });
       const created = diaryResult.createdDiaries[0] || null;
       if (created) {
         await this.l1Steward.recordDirectNote({
           slot: L1_SLOT.FEED,
-          content: `[孤儿会话补记/${peerId}] ${created.briefCue}`,
+          content: `[孤儿会话补记/${peerDisplay}] ${created.briefCue}`,
           sourceChannel: CHANNEL_TYPE.A2A,
           peerId,
           sourceDiaryId: created.id,

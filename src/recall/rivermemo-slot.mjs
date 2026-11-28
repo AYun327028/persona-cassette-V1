@@ -33,23 +33,13 @@ export class RiverMemoSlotBackend {
     }
 
     const cfg = this.config;
-    const { peerId = 'user', allowedVisibilities = [], now = Date.now(), limit = 8 } = queryContext;
+    const { now = Date.now(), limit = 8 } = queryContext;
     const rawHits = await this.riverSearchFn(queryContext);
     const results = [];
 
     for (const hit of rawHits || []) {
       const diary = this.db.getDiaryById(hit.diaryId || hit.id);
       if (!diary) continue;
-
-      // 二次强校验 Peer 隐私边界（绝不信任外部拓扑图绕过隐私隔离）
-      if (peerId !== 'user') {
-        const peerAllowed =
-          (diary.visibility === 'peer_scoped' && diary.peerId === peerId) ||
-          (allowedVisibilities.includes(diary.visibility) && diary.visibility !== 'private_user');
-        if (!peerAllowed) continue;
-      } else if (allowedVisibilities.length > 0 && !allowedVisibilities.includes(diary.visibility)) {
-        continue;
-      }
 
       const baseRelevance = Math.max(0, Math.min(1, Number(hit.topologyScore ?? hit.score ?? 0)));
       if (baseRelevance < cfg.recallMinBaseRelevance) continue;

@@ -1,0 +1,35 @@
+[
+  {
+    "peer_id": "qq-candy-8821",
+    "display_name": "Candy",
+    "relation_type": "human_friend",
+    "brief_summary": "小A摄影群一起看展的朋友，迷上在家烤可露丽和做柑橘冷萃，性格热情",
+    "boundary_note": "",
+    "updated_at": 1796222400000,
+    "aliases_json": "[\"糖糖\",\"小甜豆\"]",
+    "aliases": [
+      "糖糖",
+      "小甜豆"
+    ]
+  },
+  {
+    "peer_id": "friend-alice",
+    "display_name": "小A",
+    "relation_type": "human_friend",
+    "brief_summary": "QQ 上认识的摄影同好朋友，最近刚入坑二手富士胶片机，热络爱分享展览和胶卷。",
+    "boundary_note": "",
+    "updated_at": 1796173200000,
+    "aliases_json": "[]",
+    "aliases": []
+  },
+  {
+    "peer_id": "agent-nova",
+    "display_name": "Nova",
+    "relation_type": "peer_agent",
+    "brief_summary": "同行研究型 Agent 朋友，偶尔在 A2A 频道交流记忆架构与工程实验心得。",
+    "boundary_note": "",
+    "updated_at": 1796173200000,
+    "aliases_json": "[]",
+    "aliases": []
+  }
+]

@@ -27,6 +27,8 @@ function safeParseJsonObject(text) {
   }
 }
 
+export const MAX_L1_COMPRESS_BATCH = 40;
+
 export class L1Steward {
   constructor(db, { llmProvider = null, config = {} } = {}) {
     this.db = db;
@@ -37,18 +39,21 @@ export class L1Steward {
   /**
    * 入口 1：User 1-on-1 私聊消费驱动懒刷新（Lazy Flush）
    * 仅当新消费者（切端/开新会话/自动化）读取 L1 且发现【其他会话】存在未压缩脏数据时才触发；
-   * 静默无人看时不空转。
+   * 批处理铁律：只把实际送进模型压水的那一批 batch 标为 l1_flushed=1，超出批次留待后续处理。
    */
-  async lazyFlushCrossSession({ currentSessionId = null } = {}) {
+  async lazyFlushCrossSession({ currentSessionId = null, maxBatchSize = MAX_L1_COMPRESS_BATCH } = {}) {
     const dirty = this.db.listUnflushedL3Messages({
       channelType: CHANNEL_TYPE.USER_DM,
       excludeSessionId: currentSessionId,
     });
     if (dirty.length === 0) {
-      return { flushed: false, messageCount: 0 };
+      return { flushed: false, messageCount: 0, remainingCount: 0 };
     }
 
-    const summary = await this._compressMessagesNeutral(dirty, {
+    const batch = dirty.slice(0, Math.max(1, maxBatchSize));
+    const remainingCount = Math.max(0, dirty.length - batch.length);
+
+    const summary = await this._compressMessagesNeutral(batch, {
       channelLabel: '跨端/旧会话私聊',
     });
 
@@ -60,7 +65,7 @@ export class L1Steward {
         slot: L1_SLOT.FEED,
         content: summary.feedNote,
         sourceChannel: CHANNEL_TYPE.USER_DM,
-        peerId: dirty[0].peer_id || 'user',
+        peerId: batch[0].peer_id || 'user',
       });
     }
     for (const loop of summary.loops || []) {
@@ -68,26 +73,34 @@ export class L1Steward {
         slot: L1_SLOT.LOOP,
         content: loop,
         sourceChannel: CHANNEL_TYPE.USER_DM,
-        peerId: dirty[0].peer_id || 'user',
+        peerId: batch[0].peer_id || 'user',
         priority: 1,
       });
     }
 
-    this.db.markL3MessagesL1Flushed(dirty.map(m => m.id));
+    this.db.markL3MessagesL1Flushed(batch.map(m => m.id));
     await this.consolidateAllSlots();
     this._enforceSlotBudgets();
 
     return {
       flushed: true,
-      messageCount: dirty.length,
+      messageCount: batch.length,
+      remainingCount,
       summary,
     };
   }
 
   /**
    * 入口 2：群聊纯水位批压缩（简单粗暴，仅进流动近况槽，绝不侵占未决挂念护栏槽）
+   * 仅将实际送进模型的 batch 标为 l1_flushed=1。
    */
-  async ingestGroupMessages({ sessionId, peerId = 'group', messages = [], force = false }) {
+  async ingestGroupMessages({
+    sessionId,
+    peerId = 'group',
+    messages = [],
+    force = false,
+    maxBatchSize = MAX_L1_COMPRESS_BATCH,
+  }) {
     for (const msg of messages) {
       this.db.appendL3Message({
         channelType: CHANNEL_TYPE.GROUP,
@@ -118,8 +131,11 @@ export class L1Steward {
       };
     }
 
-    const summary = await this._compressMessagesNeutral(pending, {
-      channelLabel: `群聊(${peerId})`,
+    const batch = pending.slice(0, Math.max(1, maxBatchSize));
+    const remainingCount = Math.max(0, pending.length - batch.length);
+
+    const summary = await this._compressMessagesNeutral(batch, {
+      channelLabel: `群聊(${this.db.resolvePeerDisplayName(peerId, { fallback: peerId })})`,
       allowLoops: false, // 群聊压水绝不污染未决挂念护栏槽
     });
 
@@ -135,13 +151,14 @@ export class L1Steward {
       this.db.bumpL1Version(summary.stateText);
     }
 
-    this.db.markL3MessagesL1Flushed(pending.map(m => m.id));
+    this.db.markL3MessagesL1Flushed(batch.map(m => m.id));
     await this.consolidateAllSlots();
     this._enforceSlotBudgets();
 
     return {
       flushed: true,
-      compressedCount: pending.length,
+      compressedCount: batch.length,
+      remainingCount,
       summary,
     };
   }
@@ -321,11 +338,10 @@ export class L1Steward {
   }
 
   /**
-   * 轻模型压水核心：严格要求克制中立速记口吻（0 OOC）
+   * 轻模型压水核心：严格完整处理传入的 batch（不再隐式丢弃前段）
    */
   async _compressMessagesNeutral(messages, { channelLabel = '对话', allowLoops = true } = {}) {
     const transcript = messages
-      .slice(-40)
       .map(m => `[${m.role}] ${String(m.content || '').slice(0, 160)}`)
       .join('\n');
 
