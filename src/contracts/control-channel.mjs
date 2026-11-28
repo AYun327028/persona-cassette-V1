@@ -201,14 +201,16 @@ export function parseAndStripControlChannel(rawText) {
     return '';
   });
 
-  // 2. 容错剥离游离在正文末尾或独立行中的已知指令标签
-  const strayDirectiveLineRe =
-    /^\s*(\[(?:prefetch\s*:[^\]]+|att\s*:[^\]]+|l1_loop\s*:[^\]]+|l0c_propose\s*:[^\]]+|peer_name\s*:[^\]]+|peer_nick\s*:[^\]]+|rel_update\s*:[^\]]+|lex\s*:[^\]]+|session_end)\]\s*)+$/gim;
-  cleaned = cleaned.replace(strayDirectiveLineRe, line => {
-    rawBlocks.push(line.trim());
-    extractDirectivesFromText(line, directives);
+  // 2. 容错剥离游离在正文行末或独立行中的已知控制指令标签（不要求独占整行，防行尾泄露给前端）
+  const strayDirectiveRe =
+    /\[(?:prefetch\s*:[^\]]+|att\s*:[^\]]+|l1_loop\s*:[^\]]+|l0c_propose\s*:[^\]]+|peer_name\s*:[^\]]+|peer_nick\s*:[^\]]+|rel_update\s*:[^\]]+|lex\s*:[^\]]+|session_end)\]/gi;
+  cleaned = cleaned.replace(strayDirectiveRe, match => {
+    rawBlocks.push(match.trim());
+    extractDirectivesFromText(match, directives);
     return '';
   });
+
+  cleaned = cleaned.replace(/[ \t]+\n/g, '\n').replace(/[ \t]{2,}/g, ' ');
 
   return {
     cleanText: cleaned.trim(),

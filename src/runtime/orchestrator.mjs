@@ -83,6 +83,8 @@ export class DefaultToolRegistry {
               description: '来自 l3_pointer 的精确消息 ID 列表',
             },
             attachmentId: { type: 'string', description: '可选：按附件 ID 调回已折叠附件原件' },
+            offset: { type: 'integer', description: '可选：长文本附件分页起始字符偏移（默认 0）' },
+            maxChars: { type: 'integer', description: '可选：单次读取最大字符数（默认 4000，上限 12000）' },
             query: { type: 'string', description: '可选：跨全库 L3 关键词精确查证' },
           },
         },
@@ -131,9 +133,47 @@ export class DefaultToolRegistry {
       if (args.attachmentId) {
         const att = this.db.getAttachment(args.attachmentId);
         if (!att) return { ok: false, output: `未找到附件 ${args.attachmentId}` };
+
+        const offset = Math.max(0, Number.isFinite(Number(args.offset)) ? Math.floor(Number(args.offset)) : 0);
+        const maxChars = Math.max(
+          200,
+          Math.min(12000, Number.isFinite(Number(args.maxChars)) ? Math.floor(Number(args.maxChars)) : 4000)
+        );
+        const contentText = String(att.content_text || '');
+
+        if (contentText.length > 0) {
+          const total = contentText.length;
+          const slice = contentText.slice(offset, offset + maxChars);
+          const end = offset + slice.length;
+          const pageNote =
+            end < total
+              ? `\n(共 ${total} 字，当前显示 ${offset}~${end}，可传 offset=${end} 继续翻阅)`
+              : offset > 0
+                ? `\n(共 ${total} 字，当前显示 ${offset}~${end}，已读完)`
+                : '';
+          return {
+            ok: true,
+            output: `附件原件 ${att.id}（${att.name}）：\n${slice}${pageNote}`,
+            data: { ...att, offset, end, total },
+          };
+        }
+
+        if (att.image_data_url) {
+          const updatedAtt = this.db.updateAttachment(att.id, {
+            folded: false,
+            mode: att.mode === 'pinned' ? 'pinned' : 'topic',
+            ttlRemaining: Math.max(1, att.ttl_remaining || 1),
+          });
+          return {
+            ok: true,
+            output: `该附件为图片 ${att.id}（${att.name}，类型：${att.mime_type || 'image/*'}，存根：${att.stub_text || '无'}），已为你重新展开挂载，下一轮对话可直接查看原图细节。`,
+            data: updatedAtt,
+          };
+        }
+
         return {
           ok: true,
-          output: `附件原件 ${att.id}（${att.name}）：${att.content_text.slice(0, 800)}`,
+          output: `附件 ${att.id}（${att.name}，类型：${att.mime_type || 'unknown'}）暂无文本正文内容，存根：${att.stub_text || '无'}。`,
           data: att,
         };
       }
@@ -377,53 +417,61 @@ export class PersonaCassetteRuntime {
     let modelName = this.llmProvider.name;
     let lastUsage = null;
 
-    for (let step = 0; step <= maxToolSteps; step++) {
-      const llmRes = await this.llmProvider.complete({
-        role: 'main',
-        systemPrompt: assembled.agentsDoc.markdown,
-        messages: workingMessages,
-        tools: toolDefs,
-      });
-      modelName = llmRes.model || modelName;
-      lastUsage = llmRes.usage || lastUsage;
-
-      if (!llmRes.toolCalls || llmRes.toolCalls.length === 0 || step === maxToolSteps) {
-        finalRawText = llmRes.text || '';
-        break;
-      }
-
-      // 进入工具调用循环：立刻标记 inToolLoop = true，确保期间冻结 L1 & L2，稳吃调用前前缀缓存
-      session.inToolLoop = true;
-      this.db.saveSession(session);
-
-      workingMessages.push({
-        role: 'assistant',
-        content: llmRes.text || '',
-        toolCalls: llmRes.toolCalls,
-      });
-
-      const alreadyWarmedIds = new Set((recallReport.expanded || []).map(e => e.id));
-      for (const tc of llmRes.toolCalls) {
-        const execRes = await this.toolRegistry.execute(tc.name, tc.arguments, {
-          sessionId,
-          peerId,
-          channelType,
-          alreadyWarmedIds,
+    try {
+      for (let step = 0; step <= maxToolSteps; step++) {
+        const llmRes = await this.llmProvider.complete({
+          role: 'main',
+          systemPrompt: assembled.agentsDoc.markdown,
+          messages: workingMessages,
+          tools: toolDefs,
         });
-        toolTrace.push({
-          callId: tc.id,
-          name: tc.name,
-          arguments: tc.arguments,
-          output: execRes.output,
-          ok: execRes.ok,
-        });
+        modelName = llmRes.model || modelName;
+        lastUsage = llmRes.usage || lastUsage;
+
+        if (!llmRes.toolCalls || llmRes.toolCalls.length === 0 || step === maxToolSteps) {
+          finalRawText = llmRes.text || '';
+          break;
+        }
+
+        // 进入工具调用循环：立刻标记 inToolLoop = true，确保期间冻结 L1 & L2，稳吃调用前前缀缓存
+        session.inToolLoop = true;
+        this.db.saveSession(session);
+
         workingMessages.push({
-          role: 'tool',
-          name: tc.name,
-          toolCallId: tc.id,
-          content: String(execRes.output ?? ''),
+          role: 'assistant',
+          content: llmRes.text || '',
+          toolCalls: llmRes.toolCalls,
         });
+
+        const alreadyWarmedIds = new Set((recallReport.expanded || []).map(e => e.id));
+        for (const tc of llmRes.toolCalls) {
+          const execRes = await this.toolRegistry.execute(tc.name, tc.arguments, {
+            sessionId,
+            peerId,
+            channelType,
+            alreadyWarmedIds,
+          });
+          toolTrace.push({
+            callId: tc.id,
+            name: tc.name,
+            arguments: tc.arguments,
+            output: execRes.output,
+            ok: execRes.ok,
+          });
+          workingMessages.push({
+            role: 'tool',
+            name: tc.name,
+            toolCallId: tc.id,
+            content: String(execRes.output ?? ''),
+          });
+        }
       }
+    } catch (err) {
+      if (session.inToolLoop) {
+        session.inToolLoop = false;
+        this.db.saveSession(session);
+      }
+      throw err;
     }
 
     // 8. 后端解析并彻底剥离主模型零阻塞控制信道（前端永不可见！）
@@ -548,7 +596,7 @@ export class PersonaCassetteRuntime {
       now: nowMs(this.clock),
     });
 
-    // 若 A2A 发起方发出 [session_end]，自动执行发起方终结义务协议
+    // 若 A2A 发起方发出 [session_end]，自动执行发起方终结义务协议（显式传递虚拟时钟）
     let a2aSettlement = null;
     if (channelType === CHANNEL_TYPE.A2A && directives.sessionEnd) {
       a2aSettlement = await this.proactiveSocial.finalizeA2ASession({
@@ -556,6 +604,7 @@ export class PersonaCassetteRuntime {
         peerId,
         isInitiator: true,
         reason: 'initiator_control_directive',
+        now: nowMs(this.clock),
       });
     }
 

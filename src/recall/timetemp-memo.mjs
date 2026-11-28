@@ -100,6 +100,56 @@ export class TimetempMemoBackend {
     this.tier = 1;
     this.db = db;
     this.config = { ...DEFAULT_CONFIG, ...config };
+    this._indexCache = null;
+    this.bm25BuildCount = 0;
+  }
+
+  /**
+   * 按 db.l2IndexVersion 缓存并复用内存 BM25 索引与 Tag DF，避免每轮重复全表分词建索引
+   */
+  _getOrBuildIndexCache() {
+    const version = this.db.l2IndexVersion ?? -1;
+    if (this._indexCache && version >= 0 && this._indexCache.version === version) {
+      // 仅刷新轻量的实时温度字段，避免升温后读取陈旧温度同时零重建 BM25
+      if (typeof this.db.getDiaryTemperatureMap === 'function') {
+        const tempMap = this.db.getDiaryTemperatureMap();
+        for (const d of this._indexCache.diaries) {
+          const live = tempMap.get(d.id);
+          if (live) {
+            d.temperature = live.temperature;
+            d.lastWarmedAt = live.lastWarmedAt;
+            d.reigniteFlagged = live.reigniteFlagged;
+          }
+        }
+      }
+      return this._indexCache;
+    }
+
+    const diaries = this.db.listDiaries({ limit: 1000 });
+    const totalDiaries = Math.max(diaries.length, this.db.countDiaries());
+    const tagDfMap = this.db.getTagDocumentFrequencies();
+    const diaryMap = new Map(diaries.map(d => [d.id, d]));
+
+    const bm25Docs = diaries.map(d => {
+      const peerAliasBridge =
+        typeof this.db.getPeerNameAndAliases === 'function'
+          ? this.db.getPeerNameAndAliases(d.peerId).join(' ')
+          : '';
+      return {
+        id: d.id,
+        highSignalText: `${d.briefCue} ${(d.tags || []).join(' ')} ${peerAliasBridge}`,
+        bodyText: d.body || '',
+      };
+    });
+    const bm25 = buildBM25Index(bm25Docs);
+    this.bm25BuildCount += 1;
+
+    this._indexCache = { version, diaries, diaryMap, totalDiaries, tagDfMap, bm25 };
+    return this._indexCache;
+  }
+
+  getCachedBM25Index() {
+    return this._getOrBuildIndexCache().bm25;
   }
 
   /**
@@ -115,37 +165,17 @@ export class TimetempMemoBackend {
       matchedEntityNames = [],
       useDenseVector = false,
       peerId = 'user',
-      allowedVisibilities,
       now = Date.now(),
       limit = 8,
     } = queryContext;
 
-    const diaries = this.db.listDiaries({
-      peerId,
-      allowedVisibilities,
-      limit: 1000,
-    });
+    const { diaries, diaryMap, totalDiaries, tagDfMap, bm25 } = this._getOrBuildIndexCache();
     if (diaries.length === 0) return [];
 
-    const totalDiaries = Math.max(diaries.length, this.db.countDiaries());
-    const tagDfMap = this.db.getTagDocumentFrequencies();
     const queryTermsSet = new Set(explicitTerms);
     const boostedTerms = new Set(tokenizeHybrid((addedAliases || []).join(' ')));
-    const diaryMap = new Map(diaries.map(d => [d.id, d]));
-
-    // 构建零碰撞分域 Okapi BM25 索引（默认直接替代 192 维特征哈希；接真 Embedding API 时作混合检索）
-    const bm25Docs = diaries.map(d => {
-      const peerAliasBridge =
-        typeof this.db.getPeerNameAndAliases === 'function'
-          ? this.db.getPeerNameAndAliases(d.peerId).join(' ')
-          : '';
-      return {
-        id: d.id,
-        highSignalText: `${d.briefCue} ${(d.tags || []).join(' ')} ${peerAliasBridge}`,
-        bodyText: d.body || '',
-      };
-    });
-    const bm25 = buildBM25Index(bm25Docs);
+    const peerAffinityMultiplier = diary =>
+      peerId && diary.peerId === peerId ? 1 + (cfg.peerAffinityBoost ?? 0.12) : 1;
 
     // === 1. 直达种子层：纯本地 BM25（或混合真 Embedding）+ 有序 Tag(IDF) + 词面补充 ===
     const scoredMap = new Map();
@@ -198,7 +228,7 @@ export class TimetempMemoBackend {
           diary,
           baseRelevance,
           temperature: currentTemp,
-          finalScore: baseRelevance * (1 + cfg.timetempAlpha * currentTemp),
+          finalScore: baseRelevance * (1 + cfg.timetempAlpha * currentTemp) * peerAffinityMultiplier(diary),
           matchReason:
             tagRes.matchedTags.length > 0
               ? `${modeTag}+tag(${tagRes.matchedTags.slice(0, 2).join(',')})`
@@ -228,7 +258,7 @@ export class TimetempMemoBackend {
             diary: neighbor,
             baseRelevance: assocBase,
             temperature: neighborTemp,
-            finalScore: assocBase * (1 + cfg.timetempAlpha * neighborTemp),
+            finalScore: assocBase * (1 + cfg.timetempAlpha * neighborTemp) * peerAffinityMultiplier(neighbor),
             matchReason: `1hop_related(${seed.diary.id})`,
             viaDiaryId: seed.diary.id,
           });
@@ -255,7 +285,7 @@ export class TimetempMemoBackend {
               diary: candidate,
               baseRelevance: assocBase,
               temperature: neighborTemp,
-              finalScore: assocBase * (1 + cfg.timetempAlpha * neighborTemp),
+              finalScore: assocBase * (1 + cfg.timetempAlpha * neighborTemp) * peerAffinityMultiplier(candidate),
               matchReason: `1hop_rare_tag(${sharedRare})`,
               viaDiaryId: seed.diary.id,
             });

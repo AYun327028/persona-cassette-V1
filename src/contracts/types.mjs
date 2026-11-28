@@ -76,6 +76,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   // TimetempMemo 召回参数
   recallMaxBriefs: 3,
   recallMinBaseRelevance: 0.24,      // 绝对基础相关性硬底线（宁缺毋滥）
+  peerAffinityBoost: 0.12,           // 当前对话对象共同记忆亲和度温和加权（仅在过硬底线后影响排序，不锁全局知情权）
   timetempBase: 0.15,
   timetempHalfLifeDays: 10,
   timetempAlpha: 0.30,

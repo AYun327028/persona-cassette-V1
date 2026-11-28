@@ -3,7 +3,7 @@
  *
  * 严格落实 ARCHITECTURE.md §6.4（@harness-interface）：
  * - 当 L2 日记规模增长至数百~上千篇后，零数据迁移直接插入原版 RiverMemo 拓扑引擎（如 rust-vexus-lite / RiverMemoEngine）；
- * - 外层自动统一包裹：Peer 隐私二次校验 + 绝对相关性硬底线 + Timetemp 跨时间温度放大器；
+ * - 外层自动统一包裹：完整记忆知情权 + 当前 Peer 亲和度优先加权 + 绝对相关性硬底线 + Timetemp 跨时间温度放大器；
  * - 提供 AdaptiveRecallRouter，可根据库容阈值或显式开关在 Tier 1 / Tier 2 间无缝切换。
  */
 
@@ -33,7 +33,7 @@ export class RiverMemoSlotBackend {
     }
 
     const cfg = this.config;
-    const { now = Date.now(), limit = 8 } = queryContext;
+    const { peerId = 'user', now = Date.now(), limit = 8 } = queryContext;
     const rawHits = await this.riverSearchFn(queryContext);
     const results = [];
 
@@ -45,11 +45,12 @@ export class RiverMemoSlotBackend {
       if (baseRelevance < cfg.recallMinBaseRelevance) continue;
 
       const currentTemp = computeCurrentTemperature(diary.temperature, diary.lastWarmedAt, now, cfg);
+      const peerBoost = peerId && diary.peerId === peerId ? 1 + (cfg.peerAffinityBoost ?? 0.12) : 1;
       results.push({
         diary,
         baseRelevance,
         temperature: currentTemp,
-        finalScore: baseRelevance * (1 + cfg.timetempAlpha * currentTemp),
+        finalScore: baseRelevance * (1 + cfg.timetempAlpha * currentTemp) * peerBoost,
         matchReason: hit.matchReason || 'rivermemo_topology_v3',
         viaDiaryId: hit.viaDiaryId || null,
       });

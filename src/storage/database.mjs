@@ -38,6 +38,8 @@ export class MemoryDatabase {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
     this.db = new DatabaseSync(dbPath);
+    this._txDepth = 0;
+    this.l2IndexVersion = 0;
     if (dbPath !== ':memory:') {
       this.db.exec('PRAGMA journal_mode = WAL;');
     }
@@ -48,6 +50,31 @@ export class MemoryDatabase {
 
   close() {
     this.db.close();
+  }
+
+  /**
+   * 原子事务包装器（支持可重入，避免嵌套 BEGIN 报错）
+   */
+  transaction(fn) {
+    if (this._txDepth > 0) {
+      return fn();
+    }
+    this.db.exec('BEGIN IMMEDIATE');
+    this._txDepth += 1;
+    try {
+      const res = fn();
+      this.db.exec('COMMIT');
+      return res;
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    } finally {
+      this._txDepth -= 1;
+    }
   }
 
   _initSchema() {
@@ -273,22 +300,25 @@ export class MemoryDatabase {
 
   _migrateLegacyAliasesToLexicon() {
     const rels = this.db.prepare('SELECT peer_id, display_name, aliases_json FROM relationships').all();
-    for (const rel of rels) {
-      const legacyAliases = safeJsonParse(rel.aliases_json, []);
-      if (!Array.isArray(legacyAliases) || legacyAliases.length === 0) continue;
-      const canonical = rel.peer_id === 'user' ? this.getUserName() : rel.display_name || '';
-      if (!canonical) continue;
-      for (const nick of legacyAliases) {
-        this.upsertLexiconEntry({
-          term: nick,
-          targets: [canonical],
-          kind: 'alias',
-          entityId: rel.peer_id,
-          scope: rel.peer_id || 'global',
-          note: `${canonical}的昵称`,
-        });
+    if (rels.length === 0) return;
+    this.transaction(() => {
+      for (const rel of rels) {
+        const legacyAliases = safeJsonParse(rel.aliases_json, []);
+        if (!Array.isArray(legacyAliases) || legacyAliases.length === 0) continue;
+        const canonical = rel.peer_id === 'user' ? this.getUserName() : rel.display_name || '';
+        if (!canonical) continue;
+        for (const nick of legacyAliases) {
+          this.upsertLexiconEntry({
+            term: nick,
+            targets: [canonical],
+            kind: 'alias',
+            entityId: rel.peer_id,
+            scope: rel.peer_id || 'global',
+            note: `${canonical}的昵称`,
+          });
+        }
       }
-    }
+    });
   }
 
   _seedDefaults() {
@@ -349,6 +379,7 @@ export class MemoryDatabase {
   setUserName(name) {
     const clean = String(name || '').trim() || DEFAULT_CONFIG.userName;
     this.setVar('user', clean);
+    this.l2IndexVersion += 1;
     return clean;
   }
 
@@ -365,7 +396,10 @@ export class MemoryDatabase {
 
   setAgentName(name) {
     const clean = String(name || '').trim();
-    if (clean) this.setVar('self', clean);
+    if (clean) {
+      this.setVar('self', clean);
+      this.l2IndexVersion += 1;
+    }
     return clean;
   }
 
@@ -561,6 +595,20 @@ export class MemoryDatabase {
     return finalId;
   }
 
+  updateL1ItemContent(id, { content, priority = undefined } = {}) {
+    const t = nowMs(this.clock);
+    if (priority !== undefined) {
+      this.db
+        .prepare('UPDATE l1_items SET content = ?, priority = ?, updated_at = ? WHERE id = ?')
+        .run(String(content ?? ''), priority, t, id);
+    } else {
+      this.db
+        .prepare('UPDATE l1_items SET content = ?, updated_at = ? WHERE id = ?')
+        .run(String(content ?? ''), t, id);
+    }
+    this.bumpL1Version();
+  }
+
   updateL1ItemStatus(id, status) {
     this.db
       .prepare('UPDATE l1_items SET status = ?, updated_at = ? WHERE id = ?')
@@ -595,37 +643,40 @@ export class MemoryDatabase {
       ? [...new Set(relatedIds.map(x => String(x).trim()).filter(x => x && x !== finalId))]
       : [];
 
-    this.db
-      .prepare(
-        `INSERT INTO l2_diaries
-          (id, type, timestamp_start, timestamp_end, brief_cue, body, tags_json, related_ids_json,
-           temperature, last_warmed_at, peer_id, visibility, project_id, l3_pointer_json, embedding_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        finalId,
-        type,
-        timestampStart ?? t,
-        timestampEnd ?? t,
-        briefCue,
-        body,
-        JSON.stringify(cleanTags),
-        JSON.stringify(cleanRelated),
-        temperature,
-        t,
-        peerId,
-        visibility,
-        projectId,
-        JSON.stringify(l3Pointer),
-        JSON.stringify(embedding),
-        t
+    this.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO l2_diaries
+            (id, type, timestamp_start, timestamp_end, brief_cue, body, tags_json, related_ids_json,
+             temperature, last_warmed_at, peer_id, visibility, project_id, l3_pointer_json, embedding_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          finalId,
+          type,
+          timestampStart ?? t,
+          timestampEnd ?? t,
+          briefCue,
+          body,
+          JSON.stringify(cleanTags),
+          JSON.stringify(cleanRelated),
+          temperature,
+          t,
+          peerId,
+          visibility,
+          projectId,
+          JSON.stringify(l3Pointer),
+          JSON.stringify(embedding),
+          t
+        );
+
+      const insTag = this.db.prepare(
+        'INSERT INTO l2_diary_tags (diary_id, tag, position) VALUES (?, ?, ?)'
       );
+      cleanTags.forEach((tag, idx) => insTag.run(finalId, tag, idx));
+    });
 
-    const insTag = this.db.prepare(
-      'INSERT INTO l2_diary_tags (diary_id, tag, position) VALUES (?, ?, ?)'
-    );
-    cleanTags.forEach((tag, idx) => insTag.run(finalId, tag, idx));
-
+    this.l2IndexVersion += 1;
     return this.getDiaryById(finalId);
   }
 
@@ -707,6 +758,22 @@ export class MemoryDatabase {
     this.db
       .prepare('UPDATE l2_diaries SET embedding_json = ? WHERE id = ?')
       .run(JSON.stringify(Array.isArray(embedding) ? embedding : []), id);
+    this.l2IndexVersion += 1;
+  }
+
+  getDiaryTemperatureMap() {
+    const rows = this.db
+      .prepare('SELECT id, temperature, last_warmed_at, reignite_flagged FROM l2_diaries')
+      .all();
+    const map = new Map();
+    for (const r of rows) {
+      map.set(r.id, {
+        temperature: r.temperature,
+        lastWarmedAt: r.last_warmed_at,
+        reigniteFlagged: Boolean(r.reignite_flagged),
+      });
+    }
+    return map;
   }
 
   // ==================== L3 原始冷底片与附件操作 ====================
@@ -756,8 +823,10 @@ export class MemoryDatabase {
 
   markL3MessagesL1Flushed(ids) {
     if (!ids || ids.length === 0) return;
-    const stmt = this.db.prepare('UPDATE l3_messages SET l1_flushed = 1 WHERE id = ?');
-    for (const id of ids) stmt.run(id);
+    this.transaction(() => {
+      const stmt = this.db.prepare('UPDATE l3_messages SET l1_flushed = 1 WHERE id = ?');
+      for (const id of ids) stmt.run(id);
+    });
   }
 
   listUndiarizedL3Messages({ channelTypes = null, sessionId = null } = {}) {
@@ -779,14 +848,18 @@ export class MemoryDatabase {
 
   markL3MessagesDiaryReviewed(messageIds) {
     if (!messageIds || messageIds.length === 0) return;
-    const stmt = this.db.prepare('UPDATE l3_messages SET diary_reviewed = 1 WHERE id = ?');
-    for (const id of messageIds) stmt.run(id);
+    this.transaction(() => {
+      const stmt = this.db.prepare('UPDATE l3_messages SET diary_reviewed = 1 WHERE id = ?');
+      for (const id of messageIds) stmt.run(id);
+    });
   }
 
   linkL3MessagesToDiary(messageIds, diaryId) {
     if (!messageIds || messageIds.length === 0) return;
-    const stmt = this.db.prepare('UPDATE l3_messages SET diary_id = ?, diary_reviewed = 1 WHERE id = ?');
-    for (const id of messageIds) stmt.run(diaryId, id);
+    this.transaction(() => {
+      const stmt = this.db.prepare('UPDATE l3_messages SET diary_id = ?, diary_reviewed = 1 WHERE id = ?');
+      for (const id of messageIds) stmt.run(diaryId, id);
+    });
   }
 
   readL3Slice({ sessionId, messageIds = null, limit = 50 }) {
@@ -960,6 +1033,7 @@ export class MemoryDatabase {
       }
     }
 
+    this.l2IndexVersion += 1;
     return this.getRelationship(peerId);
   }
 
@@ -1224,6 +1298,7 @@ export class MemoryDatabase {
         t
       );
 
+    this.l2IndexVersion += 1;
     return this.getLexiconEntry(cleanTerm, cleanScope);
   }
 
@@ -1250,15 +1325,18 @@ export class MemoryDatabase {
     this.db
       .prepare('DELETE FROM lexicon_entries WHERE term_lower = ? AND scope = ?')
       .run(lower, String(scope || 'global').trim() || 'global');
+    this.l2IndexVersion += 1;
   }
 
   touchLexiconEntries(ids = []) {
     if (!Array.isArray(ids) || ids.length === 0) return;
     const t = nowMs(this.clock);
-    const stmt = this.db.prepare(
-      'UPDATE lexicon_entries SET hit_count = hit_count + 1, last_used_at = ? WHERE id = ?'
-    );
-    for (const id of ids) stmt.run(t, id);
+    this.transaction(() => {
+      const stmt = this.db.prepare(
+        'UPDATE lexicon_entries SET hit_count = hit_count + 1, last_used_at = ? WHERE id = ?'
+      );
+      for (const id of ids) stmt.run(t, id);
+    });
   }
 
   /**

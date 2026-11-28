@@ -153,21 +153,23 @@ export class RecallPipeline {
         .filter(Boolean);
 
       if (candidateDiaries.length > 0) {
-        // 用全库 BM25 评估追问与账本中 brief 的相关性，避免长口语追问被纯比例 overlap 稀释
-        const allDiaries = this.db.listDiaries({ limit: 500 });
-        const bm25Idx = buildBM25Index(
-          allDiaries.map(d => {
-            const bridge =
-              typeof this.db.getPeerNameAndAliases === 'function'
-                ? this.db.getPeerNameAndAliases(d.peerId).join(' ')
-                : '';
-            return {
-              id: d.id,
-              highSignalText: `${d.briefCue} ${(d.tags || []).join(' ')} ${bridge}`,
-              bodyText: d.body || '',
-            };
-          })
-        );
+        // 优先复用 TimetempMemoBackend 已按 l2IndexVersion 缓存的 BM25 索引，零重复全表构建
+        const bm25Idx =
+          typeof this.recallRouter?.tier1?.getCachedBM25Index === 'function'
+            ? this.recallRouter.tier1.getCachedBM25Index()
+            : buildBM25Index(
+                this.db.listDiaries({ limit: 500 }).map(d => {
+                  const bridge =
+                    typeof this.db.getPeerNameAndAliases === 'function'
+                      ? this.db.getPeerNameAndAliases(d.peerId).join(' ')
+                      : '';
+                  return {
+                    id: d.id,
+                    highSignalText: `${d.briefCue} ${(d.tags || []).join(' ')} ${bridge}`,
+                    bodyText: d.body || '',
+                  };
+                })
+              );
         const probeTerms = [...new Set(tokenizeHybrid(probeText))];
 
         let bestDiary = null;

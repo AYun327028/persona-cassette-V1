@@ -31,7 +31,7 @@
   ```js
   riverSearchFn: async (queryContext) => [{ diaryId: 'D-001', topologyScore: 0.88, matchReason: 'rivermemo_v5' }]
   ```
-  外层自动统一包裹：Peer 隐私二次硬校验 + 绝对相关性底线 + `Timetemp` 跨时间温度调制 + 沉默门控与两拍异步展开。
+  外层自动统一包裹：完整记忆知情权 + 当前 Peer 亲和度优先加权 + 绝对相关性底线 + `Timetemp` 跨时间温度调制 + 沉默门控与两拍异步展开。
 
 ## 4. 受控工具执行插槽：`ToolRegistry`
 * **源码契约**：`src/contracts/interfaces.mjs#assertToolRegistry`
@@ -58,6 +58,7 @@
   * `POST /api/attachments/:id/pin`：用户显式 Pin 覆写；
   * `POST /api/sessions/:id/compact`：触发压缩与三同步；
   * `POST /api/consolidate/nightly` & `POST /api/consolidate/work`：触发夜间写日记/巡检与工作节点手记；
+  * `GET / POST / DELETE /api/lexicon`：查询与维护统一动态词表（Living Lexicon：黑话、新梗及联系人/User/自身昵称）；
   * `POST /api/proactive/group` / `POST /api/proactive/heartbeat` / `POST /api/schedules`：接入群聊水位、心跳唤醒与自主日程。
 
 ---

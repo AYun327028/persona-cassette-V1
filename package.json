@@ -1,6 +1,6 @@
 {
   "name": "persona-cassette-v1",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Persona Cassette V1 — 注入工程 × 全通道整理代谢 × TimetempMemo 召回引擎（零外部依赖，Node.js 22+）",
   "type": "module",
   "engines": {

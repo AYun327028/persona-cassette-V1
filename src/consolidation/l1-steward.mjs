@@ -241,15 +241,12 @@ export class L1Steward {
       const maxPriority = Math.max(...sorted.map(x => x.priority || 0));
       const mergedText = await this._mergeClusterIntoOneLine(sorted, slot);
 
-      // 原地更新 anchor 内容并把其余重复项标为 merged
-      this.db.db
-        .prepare('UPDATE l1_items SET content = ?, priority = ?, updated_at = ? WHERE id = ?')
-        .run(mergedText, maxPriority, Date.now(), anchor.id);
+      // 原地更新 anchor 内容（经封装方法使用虚拟时钟并同步版本号），将其余重复项标为 merged
+      this.db.updateL1ItemContent(anchor.id, { content: mergedText, priority: maxPriority });
       for (let i = 1; i < sorted.length; i++) {
         this.db.updateL1ItemStatus(sorted[i].id, 'merged');
         mergedCount++;
       }
-      this.db.bumpL1Version();
     }
 
     return { mergedCount };
