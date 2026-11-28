@@ -896,3 +896,115 @@ test('Fix 11: 夜间日记整理顺手沉淀 new_aliases/new_lexicon + 纯 BM25 
     runtime.close();
   }
 });
+
+test('Fix 12: 联系人昵称、User 昵称与 Agent 自身昵称统一归口 Living Lexicon（含兄弟传递与 L0 静态前缀零污染）', async () => {
+  let turn = 0;
+  const mockLLM = {
+    name: 'unified-lexicon-mock',
+    async complete({ role }) {
+      if (role !== 'main') return { model: 'mock', text: '{}' };
+      turn += 1;
+      if (turn === 1) {
+        return {
+          model: 'mock',
+          text: '好呀阿远，小栖这名字我收下了，以后也记着喊你远哥！\n<pmv_ctrl>\n[lex: 小栖 = 我 | 阿远给我的昵称]\n[lex: 远哥 = 阿远 | 朋友和熟人对阿远的称呼]\n</pmv_ctrl>',
+        };
+      }
+      if (turn === 2) {
+        return {
+          model: 'mock',
+          text: '哈哈行，以后你叫我糖糖的摄影搭子就行！\n<pmv_ctrl>\n[rel_update: name="Candy" brief="烘焙朋友"]\n[lex: 糖糖 = Candy | Candy的昵称]\n[lex: 小甜豆 = Candy | Candy的烘焙群外号]\n[lex: 林老师 = 林栖 | Candy调侃叫我的外号]\n</pmv_ctrl>',
+        };
+      }
+      return { model: 'mock', text: '收到啦！' };
+    },
+  };
+
+  const runtime = new PersonaCassetteRuntime({
+    dbPath: ':memory:',
+    userName: '阿远',
+    llmProvider: mockLLM,
+    embeddingProvider: new NoopBM25OnlyEmbeddingProvider(),
+  });
+
+  try {
+    runtime.db.setL0Section('l0a', '你是林栖（Linxi），${user}的长期生活伴侣与工程搭档。');
+    assert.equal(runtime.db.getAgentName(), '林栖');
+
+    const beforeAgents = runtime.exportAgentsMarkdown('u-self');
+
+    // 1. User 聊天中，通过统一 [lex: ...] 录入 Agent 自身昵称（小栖 = 我）和 User 昵称（远哥 = 阿远）
+    await runtime.handleUserTurn({
+      sessionId: 'u-self',
+      text: '林栖，以后私下我就叫你小栖啦，对了同事老喊我远哥',
+    });
+
+    const selfLex = runtime.db.getLexiconEntry('小栖', 'user');
+    assert.equal(selfLex.kind, 'alias');
+    assert.equal(selfLex.entity_id, 'self');
+    assert.deepEqual(selfLex.targets, ['林栖'], '「我」应自动规范化为 Agent 本名「林栖」');
+
+    const userLex = runtime.db.getLexiconEntry('远哥', 'user');
+    assert.equal(userLex.kind, 'alias');
+    assert.equal(userLex.entity_id, 'user');
+    assert.deepEqual(userLex.targets, ['阿远']);
+
+    // L0 静态前缀必须 100% 字节级一致（Agent 自身昵称只出现在 L1-Protocol，不伤 KV-Cache！）
+    const afterSelfAgents = runtime.exportAgentsMarkdown('u-self');
+    assert.equal(afterSelfAgents.staticPrefixHash, beforeAgents.staticPrefixHash);
+    assert.ok(afterSelfAgents.protocolSection.includes('小栖'));
+
+    // 2. 第三方 Candy 聊天中，仅用 [lex: ...] 录入 Candy 的两个昵称 + 自己的圈子昵称「林老师」
+    await runtime.handleUserTurn({
+      sessionId: 'qq-candy-u',
+      channelType: CHANNEL_TYPE.THIRD_PARTY_DM,
+      peerId: 'qq-candy-99',
+      text: '我是Candy，喊我糖糖或小甜豆都行，我就喊你林老师啦！',
+    });
+
+    // relationships.aliases 自动从统一 lexicon_entries 派生
+    const candyRel = runtime.db.getRelationship('qq-candy-99');
+    assert.equal(candyRel.display_name, 'Candy');
+    assert.deepEqual(candyRel.aliases, ['糖糖', '小甜豆']);
+
+    // 3. 写入日记分别提到「林栖」「阿远」「Candy」，验证用任意昵称都能通过统一词表 + 兄弟传递精准召回！
+    runtime.db.insertDiary({
+      id: 'D-self-nick-story',
+      briefCue: '阿远某天突然开始叫林栖这个新外号，还聊起手冲咖啡',
+      body: '那天阿远一本正经地给林栖起外号，听着居然挺顺耳。',
+      tags: ['林栖', '阿远', '日常趣事'],
+      peerId: 'user',
+      visibility: VISIBILITY.PRIVATE_USER,
+      embedding: [],
+    });
+    runtime.db.insertDiary({
+      id: 'D-candy-only-nick',
+      briefCue: '小甜豆带来一盒刚出炉的焦糖可露丽',
+      body: '小甜豆这回烤得特别脆，还配了柑橘冷萃。',
+      tags: ['小甜豆', '焦糖可露丽'],
+      peerId: 'qq-candy-99',
+      visibility: VISIBILITY.PEER_SCOPED,
+      embedding: [],
+    });
+
+    // 仅提「糖糖」→ 自动经同实体兄弟传递展开「Candy」+「小甜豆」→ 精准召回只写了「小甜豆」的日记！
+    const rSibling = await runtime.handleUserTurn({
+      sessionId: 'u-check-sibling',
+      text: '糖糖上次带了啥好吃的来着？',
+    });
+    assert.ok(rSibling.telemetry.recall.aliasExpansions.includes('Candy'));
+    assert.ok(rSibling.telemetry.recall.aliasExpansions.includes('小甜豆'));
+    assert.ok(rSibling.telemetry.recall.briefs.some(b => b.id === 'D-candy-only-nick'));
+
+    // 仅提「远哥」+「林老师」→ 自动桥接「阿远」+「林栖」→ 精准召回 D-self-nick-story！
+    const rSelfAndUser = await runtime.handleUserTurn({
+      sessionId: 'u-check-self',
+      text: '远哥上次给林老师起外号那次是什么时候？',
+    });
+    assert.ok(rSelfAndUser.telemetry.recall.aliasExpansions.includes('阿远'));
+    assert.ok(rSelfAndUser.telemetry.recall.aliasExpansions.includes('林栖'));
+    assert.ok(rSelfAndUser.telemetry.recall.briefs.some(b => b.id === 'D-self-nick-story'));
+  } finally {
+    runtime.close();
+  }
+});

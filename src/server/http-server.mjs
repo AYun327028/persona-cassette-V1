@@ -118,6 +118,8 @@ export function createCassetteHttpServer(runtime) {
           term: body.term,
           targets: body.targets,
           addTargets: body.addTargets,
+          kind: body.kind,
+          entityId: body.entityId,
           scope: body.scope || 'global',
           note: body.note || '',
         });

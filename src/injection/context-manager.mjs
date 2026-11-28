@@ -79,6 +79,11 @@ export class ContextManager {
         ? this.db.getRelationship(session.peerId)
         : null;
 
+    const selfAliases =
+      typeof this.db.getSelfAliases === 'function'
+        ? this.db.getSelfAliases({ currentScope: session.peerId || 'user' })
+        : [];
+
     const agentsDoc = renderAgentsDocument({
       l0,
       l1Board,
@@ -91,6 +96,7 @@ export class ContextManager {
         mode: decision.mode,
         peerId: session.peerId,
         relationship,
+        selfAliases,
       },
     });
 

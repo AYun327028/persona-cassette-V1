@@ -499,7 +499,7 @@ export class PersonaCassetteRuntime {
       }
     }
 
-    // 允许她通过 [lex: 黑话 = 关联词1,关联词2 | 说明] 随时沉淀/演化小圈子黑话与新梗词表
+    // 允许她通过 [lex: 词 = 对应人名或关联词 | 说明] 随时沉淀/演化昵称（对方/User/自己）与小圈子黑话
     if (Array.isArray(directives.lexiconUpdates) && directives.lexiconUpdates.length > 0) {
       for (const lexUp of directives.lexiconUpdates) {
         const effScope =
@@ -514,8 +514,12 @@ export class PersonaCassetteRuntime {
           scope: effScope,
           note: lexUp.note,
         });
-        if (savedLex && this.embeddingProvider?.isRealSemantic) {
-          await this.refreshLexiconDiaryEmbeddings(savedLex.term, savedLex.targets);
+        if (savedLex) {
+          if (savedLex.kind === 'alias' && savedLex.entity_id && savedLex.entity_id !== 'self') {
+            await this.refreshPeerDiaryEmbeddings(savedLex.entity_id);
+          } else if (this.embeddingProvider?.isRealSemantic) {
+            await this.refreshLexiconDiaryEmbeddings(savedLex.term, savedLex.targets);
+          }
         }
       }
     }
@@ -754,6 +758,7 @@ export class PersonaCassetteRuntime {
       session.peerId && session.peerId !== 'user'
         ? this.db.getRelationship(session.peerId)
         : null;
+    const selfAliases = this.db.getSelfAliases({ currentScope: session.peerId || 'user' });
     return renderAgentsDocument({
       l0,
       l1Board,
@@ -766,6 +771,7 @@ export class PersonaCassetteRuntime {
         mode: session.mode,
         peerId: session.peerId,
         relationship,
+        selfAliases,
       },
     });
   }

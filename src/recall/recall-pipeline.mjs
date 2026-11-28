@@ -52,13 +52,17 @@ export class RecallPipeline {
     const expanded = [];
     const briefs = [];
 
-    // 1. 准备联系人别名组 + 当前圈子优先的动态黑话词表（Living Lexicon）
+    // 1. 准备统一动态词表（Living Lexicon：联系人昵称 + User/自身昵称 + 小圈子黑话，按当前圈子优先消歧）
     const cleanInput = String(userText || '').trim();
-    const aliasGroups =
-      typeof this.db.getAllEntityAliasGroups === 'function' ? this.db.getAllEntityAliasGroups() : [];
     const lexiconEntries =
       typeof this.db.getEffectiveLexiconEntries === 'function'
         ? this.db.getEffectiveLexiconEntries({ currentScope: session.peerId || 'user' })
+        : [];
+    // 若底层自定义 DB 未实现 lexicon，平滑回退旧版 aliasGroups
+    const aliasGroups =
+      typeof this.db.getEffectiveLexiconEntries !== 'function' &&
+      typeof this.db.getAllEntityAliasGroups === 'function'
+        ? this.db.getAllEntityAliasGroups()
         : [];
     const expandedInput = cleanInput
       ? expandTextWithAliases(cleanInput, aliasGroups, lexiconEntries).expandedText

@@ -63,7 +63,8 @@ export function expandTextWithAliases(text, aliasGroups = [], lexiconEntries = [
     }
   }
 
-  // 2. 动态黑话词表（已按当前圈子 scope 优先消歧）
+  // 2. 统一动态词表（Living Lexicon：联系人昵称 / User 昵称 / Agent 自身昵称 + 小圈子黑话/新梗）
+  const matchedEntityIds = new Set();
   for (const entry of lexiconEntries || []) {
     const term = String(entry?.term || '').trim();
     const targets = Array.isArray(entry?.targets) ? entry.targets : [];
@@ -74,6 +75,10 @@ export function expandTextWithAliases(text, aliasGroups = [], lexiconEntries = [
     if (!hitForward && !hitReverse) continue;
 
     if (entry.id) matchedLexiconIds.add(entry.id);
+    if (entry.kind === 'alias' && entry.entity_id) {
+      matchedEntityIds.add(entry.entity_id);
+      matchedPeerIds.add(entry.entity_id);
+    }
     matchedNameSet.add(term);
 
     if (hitForward) {
@@ -92,6 +97,25 @@ export function expandTextWithAliases(text, aliasGroups = [], lexiconEntries = [
       for (const t of targets) {
         const cleanT = String(t || '').trim();
         if (cleanT) matchedNameSet.add(cleanT);
+      }
+    }
+  }
+
+  // 同实体兄弟昵称传递（如「糖糖」->「Candy」后自动连带「小甜豆」；「小栖」->「林栖」后自动连带「栖栖」）
+  if (matchedEntityIds.size > 0) {
+    for (const entry of lexiconEntries || []) {
+      if (entry.kind !== 'alias' || !matchedEntityIds.has(entry.entity_id)) continue;
+      const term = String(entry.term || '').trim();
+      if (term.length >= 2) {
+        matchedNameSet.add(term);
+        if (!textMentionsName(lower, term)) addedSet.add(term);
+      }
+      for (const t of entry.targets || []) {
+        const cleanT = String(t || '').trim();
+        if (cleanT.length >= 2) {
+          matchedNameSet.add(cleanT);
+          if (!textMentionsName(lower, cleanT)) addedSet.add(cleanT);
+        }
       }
     }
   }

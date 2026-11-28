@@ -230,6 +230,8 @@ export class MemoryDatabase {
         id TEXT PRIMARY KEY,
         term TEXT NOT NULL,
         term_lower TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'slang',
+        entity_id TEXT NOT NULL DEFAULT '',
         targets_json TEXT NOT NULL DEFAULT '[]',
         scope TEXT NOT NULL DEFAULT 'global',
         note TEXT NOT NULL DEFAULT '',
@@ -243,7 +245,7 @@ export class MemoryDatabase {
       CREATE INDEX IF NOT EXISTS idx_lexicon_scope ON lexicon_entries(scope, updated_at);
     `);
 
-    // 幂等迁移：兼容已有旧库缺少 diary_reviewed / image_data_url / aliases_json 列
+    // 幂等迁移：兼容已有旧库缺少 diary_reviewed / image_data_url / aliases_json / lexicon kind,entity_id 列
     const l3Cols = this.db.prepare('PRAGMA table_info(l3_messages)').all().map(c => c.name);
     if (!l3Cols.includes('diary_reviewed')) {
       this.db.exec('ALTER TABLE l3_messages ADD COLUMN diary_reviewed INTEGER NOT NULL DEFAULT 0;');
@@ -257,6 +259,35 @@ export class MemoryDatabase {
     const relCols = this.db.prepare('PRAGMA table_info(relationships)').all().map(c => c.name);
     if (!relCols.includes('aliases_json')) {
       this.db.exec("ALTER TABLE relationships ADD COLUMN aliases_json TEXT NOT NULL DEFAULT '[]';");
+    }
+    const lexCols = this.db.prepare('PRAGMA table_info(lexicon_entries)').all().map(c => c.name);
+    if (!lexCols.includes('kind')) {
+      this.db.exec("ALTER TABLE lexicon_entries ADD COLUMN kind TEXT NOT NULL DEFAULT 'slang';");
+    }
+    if (!lexCols.includes('entity_id')) {
+      this.db.exec("ALTER TABLE lexicon_entries ADD COLUMN entity_id TEXT NOT NULL DEFAULT '';");
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_lexicon_entity ON lexicon_entries(kind, entity_id);');
+    this._migrateLegacyAliasesToLexicon();
+  }
+
+  _migrateLegacyAliasesToLexicon() {
+    const rels = this.db.prepare('SELECT peer_id, display_name, aliases_json FROM relationships').all();
+    for (const rel of rels) {
+      const legacyAliases = safeJsonParse(rel.aliases_json, []);
+      if (!Array.isArray(legacyAliases) || legacyAliases.length === 0) continue;
+      const canonical = rel.peer_id === 'user' ? this.getUserName() : rel.display_name || '';
+      if (!canonical) continue;
+      for (const nick of legacyAliases) {
+        this.upsertLexiconEntry({
+          term: nick,
+          targets: [canonical],
+          kind: 'alias',
+          entityId: rel.peer_id,
+          scope: rel.peer_id || 'global',
+          note: `${canonical}的昵称`,
+        });
+      }
     }
   }
 
@@ -318,6 +349,23 @@ export class MemoryDatabase {
   setUserName(name) {
     const clean = String(name || '').trim() || DEFAULT_CONFIG.userName;
     this.setVar('user', clean);
+    return clean;
+  }
+
+  /**
+   * 获取 Agent 自身称呼：优先读 runtime_vars['self']，否则自动从 L0-a 的「你是XX」中提取
+   */
+  getAgentName() {
+    const explicit = this.getVar('self', '').trim();
+    if (explicit) return explicit;
+    const row = this.db.prepare("SELECT content FROM l0_sections WHERE section_key = 'l0a'").get();
+    const m = /你是\s*([^\s（(，。,.!！?？:：]+)/.exec(row?.content || '');
+    return m ? m[1].trim() : '';
+  }
+
+  setAgentName(name) {
+    const clean = String(name || '').trim();
+    if (clean) this.setVar('self', clean);
     return clean;
   }
 
@@ -804,7 +852,15 @@ export class MemoryDatabase {
 
   _hydrateRelationship(row) {
     if (!row) return null;
-    const aliases = this._normalizeAliases(safeJsonParse(row.aliases_json, []), row.display_name);
+    // 统一权威源：从 lexicon_entries(kind='alias', entity_id=peer_id) 读取全部昵称，并兼容旧 aliases_json
+    const lexAliases = this.db
+      .prepare(
+        "SELECT term FROM lexicon_entries WHERE kind = 'alias' AND entity_id = ? ORDER BY updated_at ASC"
+      )
+      .all(row.peer_id)
+      .map(r => r.term);
+    const legacyAliases = safeJsonParse(row.aliases_json, []);
+    const aliases = this._normalizeAliases([...lexAliases, ...legacyAliases], row.display_name);
     return {
       ...row,
       aliases,
@@ -831,7 +887,8 @@ export class MemoryDatabase {
       boundaryNote !== undefined ? String(boundaryNote ?? '') : existing?.boundary_note || '';
 
     let nextAliases = existing?.aliases ? [...existing.aliases] : [];
-    if (aliases !== undefined) {
+    const replacedAliases = aliases !== undefined;
+    if (replacedAliases) {
       nextAliases = this._normalizeAliases(aliases, finalName);
     }
     if (addAliases !== undefined) {
@@ -858,6 +915,33 @@ export class MemoryDatabase {
            updated_at = excluded.updated_at`
       )
       .run(peerId, finalName, JSON.stringify(nextAliases), finalType, finalBrief, finalBoundary, t);
+
+    // 统一收口：将联系人/User 昵称同步写入 Living Lexicon（kind='alias', entity_id=peerId）
+    const canonicalTarget = peerId === 'user' ? this.getUserName() : finalName;
+    if (replacedAliases || removeAliases !== undefined) {
+      const keepLower = new Set(nextAliases.map(a => a.toLowerCase()));
+      const curLex = this.db
+        .prepare("SELECT id, term_lower FROM lexicon_entries WHERE kind = 'alias' AND entity_id = ?")
+        .all(peerId);
+      for (const row of curLex) {
+        if (!keepLower.has(row.term_lower)) {
+          this.db.prepare('DELETE FROM lexicon_entries WHERE id = ?').run(row.id);
+        }
+      }
+    }
+    if (canonicalTarget && nextAliases.length > 0) {
+      for (const nick of nextAliases) {
+        this.upsertLexiconEntry({
+          term: nick,
+          targets: [canonicalTarget],
+          kind: 'alias',
+          entityId: peerId,
+          scope: peerId || 'global',
+          note: `${canonicalTarget}的昵称`,
+        });
+      }
+    }
+
     return this.getRelationship(peerId);
   }
 
@@ -885,27 +969,45 @@ export class MemoryDatabase {
   }
 
   /**
-   * 返回某位联系人（或 User）的全部已知称呼：[正式名, ...昵称]，绝不含底层 peer_id
+   * 获取 Agent 自身在当前圈子（或全局）已登记的全部昵称（来自统一词表 kind='alias', entity_id='self'）
    */
-  getPeerNameAndAliases(peerId) {
-    if (!peerId || peerId === 'self') return [];
-    if (peerId === 'user') {
-      const userName = this.getUserName();
-      const userRel = this.getRelationship('user');
-      return this._normalizeAliases([userName, ...(userRel?.aliases || [])]);
-    }
-    const rel = this.getRelationship(peerId);
-    if (!rel) return [];
-    return this._normalizeAliases([rel.display_name, ...(rel.aliases || [])]);
+  getSelfAliases({ currentScope = null } = {}) {
+    const entries = this.getEffectiveLexiconEntries({ currentScope });
+    const selfName = this.getAgentName().toLowerCase();
+    return entries
+      .filter(e => e.kind === 'alias' && e.entity_id === 'self' && e.term_lower !== selfName)
+      .map(e => e.term);
   }
 
   /**
-   * 返回全库所有实体的「正式名 + 昵称」关联组，供记忆召回向量与词元双向桥接
+   * 返回某位联系人（或 User）的全部已知称呼：[正式名, ...昵称]，统一从 Living Lexicon 汇总，绝不含底层 peer_id
+   */
+  getPeerNameAndAliases(peerId) {
+    if (!peerId || peerId === 'self') return [];
+    const lexAliases = this.db
+      .prepare("SELECT term FROM lexicon_entries WHERE kind = 'alias' AND entity_id = ? ORDER BY updated_at ASC")
+      .all(peerId)
+      .map(r => r.term);
+    if (peerId === 'user') {
+      const userName = this.getUserName();
+      const userRel = this.getRelationship('user');
+      return this._normalizeAliases([userName, ...lexAliases, ...(userRel?.aliases || [])]);
+    }
+    const rel = this.getRelationship(peerId);
+    if (!rel && lexAliases.length === 0) return [];
+    return this._normalizeAliases([rel?.display_name || '', ...lexAliases, ...(rel?.aliases || [])]);
+  }
+
+  /**
+   * 返回全库所有实体的「正式名 + 昵称」关联组（含 User、联系人与 Agent 自身昵称），统一由 Living Lexicon 派生
    */
   getAllEntityAliasGroups() {
     const groups = [];
+    const seenEntityIds = new Set();
+
     const userNames = this.getPeerNameAndAliases('user');
     if (userNames.length >= 2) {
+      seenEntityIds.add('user');
       groups.push({
         peerId: 'user',
         displayName: userNames[0],
@@ -913,10 +1015,24 @@ export class MemoryDatabase {
         names: userNames,
       });
     }
+
+    const selfName = this.getAgentName();
+    const selfAliases = this.getSelfAliases();
+    if (selfName && selfAliases.length > 0) {
+      seenEntityIds.add('self');
+      groups.push({
+        peerId: 'self',
+        displayName: selfName,
+        aliases: selfAliases,
+        names: this._normalizeAliases([selfName, ...selfAliases]),
+      });
+    }
+
     for (const rel of this.listRelationships()) {
-      if (rel.peer_id === 'user') continue;
+      if (rel.peer_id === 'user' || seenEntityIds.has(rel.peer_id)) continue;
       const names = this._normalizeAliases([rel.display_name, ...(rel.aliases || [])]);
       if (names.length > 0) {
+        seenEntityIds.add(rel.peer_id);
         groups.push({
           peerId: rel.peer_id,
           displayName: rel.display_name || names[0],
@@ -965,7 +1081,56 @@ export class MemoryDatabase {
   }
 
   /**
-   * 写入或演化一条动态语义词表/小圈子黑话（平时 0 Token，不进 L0/L1）：
+   * 自动识别词条是否属于人物昵称（联系人 / User / Agent 自身），归入统一词表：
+   * - 命中 Agent 自身名或「我/自己」 -> kind='alias', entity_id='self'（并把「我/自己」规范化为 Agent 本名）
+   * - 命中 User 昵称 -> kind='alias', entity_id='user'
+   * - 命中已有联系人正式名或既有别名 -> kind='alias', entity_id=rel.peer_id
+   * - 其余黑话/新梗/专名简称 -> kind='slang', entity_id=''
+   */
+  _inferLexiconKindAndEntity({ targets, kind = '', entityId = '' }) {
+    const agentName = this.getAgentName();
+    const userName = this.getUserName();
+    const normalizedTargets = [];
+    let inferredKind = kind || '';
+    let inferredEntity = entityId || '';
+
+    for (const rawT of targets || []) {
+      const clean = String(rawT || '').trim();
+      if (!clean) continue;
+      const lower = clean.toLowerCase();
+
+      if (clean === '我' || clean === '自己' || clean === '本人' || (agentName && lower === agentName.toLowerCase())) {
+        if (!inferredKind) inferredKind = 'alias';
+        if (!inferredEntity) inferredEntity = 'self';
+        if (agentName) normalizedTargets.push(agentName);
+        continue;
+      }
+      if (userName && lower === userName.toLowerCase()) {
+        if (!inferredKind) inferredKind = 'alias';
+        if (!inferredEntity) inferredEntity = 'user';
+        normalizedTargets.push(userName);
+        continue;
+      }
+      const matchedRel = this.findRelationshipByNameOrAlias(clean);
+      if (matchedRel && matchedRel.peer_id !== 'user') {
+        if (!inferredKind) inferredKind = 'alias';
+        if (!inferredEntity) inferredEntity = matchedRel.peer_id;
+        normalizedTargets.push(matchedRel.display_name || clean);
+        continue;
+      }
+      normalizedTargets.push(clean);
+    }
+
+    return {
+      kind: inferredKind || 'slang',
+      entityId: inferredEntity || '',
+      targets: normalizedTargets,
+    };
+  }
+
+  /**
+   * 写入或演化一条动态语义词表/昵称/小圈子黑话（平时 0 Token，不进 L0/L1）：
+   * - 人物昵称（联系人、User、Agent 自己）与黑话/新梗统一收口至本表；
    * - 自动拦截单字与高频泛词（防词表爆炸污染检索）；
    * - 同 (term, scope) 再次写入直接更新释义与 updated_at（解决半年换新梗的语义漂移）；
    * - 单条关联锚点词最多保留 5 个精炼词元，兼顾 BM25 命中与 Embedding 语义聚焦。
@@ -974,6 +1139,8 @@ export class MemoryDatabase {
     term,
     targets = undefined,
     addTargets = undefined,
+    kind = undefined,
+    entityId = undefined,
     scope = 'global',
     note = undefined,
   }) {
@@ -987,35 +1154,57 @@ export class MemoryDatabase {
     const existing = this.getLexiconEntry(cleanTerm, cleanScope);
     const t = nowMs(this.clock);
 
-    const filterValidTargets = list =>
-      this._normalizeAliases(list, cleanTerm)
-        .filter(x => x.length >= 2 && !MemoryDatabase.LEXICON_STOPWORDS.has(x.toLowerCase()))
-        .slice(0, 5);
-
-    let nextTargets = existing?.targets ? [...existing.targets] : [];
+    const rawCandidates = [];
     if (targets !== undefined) {
-      nextTargets = filterValidTargets(targets);
+      rawCandidates.push(...this._normalizeAliases(targets, cleanTerm));
+    } else if (existing?.targets) {
+      rawCandidates.push(...existing.targets);
     }
     if (addTargets !== undefined) {
-      nextTargets = filterValidTargets([...nextTargets, ...this._normalizeAliases(addTargets, cleanTerm)]);
+      rawCandidates.push(...this._normalizeAliases(addTargets, cleanTerm));
     }
+
+    const inferred = this._inferLexiconKindAndEntity({
+      targets: rawCandidates,
+      kind: kind ?? existing?.kind ?? '',
+      entityId: entityId ?? existing?.entity_id ?? '',
+    });
+
+    const nextTargets = this._normalizeAliases(inferred.targets, cleanTerm)
+      .filter(x => x.length >= 2 && !MemoryDatabase.LEXICON_STOPWORDS.has(x.toLowerCase()))
+      .slice(0, 5);
     if (nextTargets.length === 0) return null;
 
+    const finalKind = inferred.kind;
+    const finalEntityId = inferred.entityId;
     const finalNote = note !== undefined ? String(note ?? '').trim() : existing?.note || '';
     const finalId = existing?.id || generateId('lex');
 
     this.db
       .prepare(
         `INSERT INTO lexicon_entries
-          (id, term, term_lower, targets_json, scope, note, hit_count, last_used_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+          (id, term, term_lower, kind, entity_id, targets_json, scope, note, hit_count, last_used_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
          ON CONFLICT(term_lower, scope) DO UPDATE SET
            term = excluded.term,
+           kind = excluded.kind,
+           entity_id = excluded.entity_id,
            targets_json = excluded.targets_json,
            note = excluded.note,
            updated_at = excluded.updated_at`
       )
-      .run(finalId, cleanTerm, lowerTerm, JSON.stringify(nextTargets), cleanScope, finalNote, t, t);
+      .run(
+        finalId,
+        cleanTerm,
+        lowerTerm,
+        finalKind,
+        finalEntityId,
+        JSON.stringify(nextTargets),
+        cleanScope,
+        finalNote,
+        t,
+        t
+      );
 
     return this.getLexiconEntry(cleanTerm, cleanScope);
   }

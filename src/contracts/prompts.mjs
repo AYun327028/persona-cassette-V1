@@ -19,8 +19,14 @@ export function renderScenarioProtocol({
   peerId = 'user',
   user = 'User',
   relationship = null,
+  selfAliases = [],
   isA2AInitiator = true,
 } = {}) {
+  const selfAliasLine =
+    Array.isArray(selfAliases) && selfAliases.length > 0
+      ? `对方或大家也会叫你：${selfAliases.join('、')}。`
+      : '';
+
   // 场景 A：第三方人类私聊（QQ / 其他前端朋友）
   if (channelType === CHANNEL_TYPE.THIRD_PARTY_DM || (peerId && peerId !== 'user' && channelType !== CHANNEL_TYPE.A2A)) {
     const hasCustomName = Boolean(relationship?.display_name && relationship.display_name.trim());
@@ -34,14 +40,15 @@ export function renderScenarioProtocol({
       '## 当前场景（第三方私聊）',
       `现在对面是人类「${name}」${aliasText}，不是${user}。`,
     ];
+    if (selfAliasLine) lines.push(selfAliasLine);
     if (brief) lines.push(brief);
     if (relationship?.boundary_note) lines.push(`备注：${relationship.boundary_note}`);
     lines.push(
       '末尾可按需附隐藏标签 <pmv_ctrl>...</pmv_ctrl>（对方看不到，没必要就别写）：',
       '- 记下要惦记的短期事：[l1_loop: 一句话]',
       '- 值得关注一阵的新动向：[l0c_propose: title="短标题" content="一句话说明"]',
-      '- 给对方起/改称呼、记一两个昵称或写一句印象：[rel_update: name="称呼" nick="昵称1,昵称2" brief="一句话印象"]',
-      '- 记下小圈子新黑话/新梗/暗语（随时可更新）：[lex: 黑话 = 关联词1,关联词2 | 一句说明]'
+      '- 给对方起/改称呼或写一句印象：[rel_update: name="称呼" brief="一句话印象"]',
+      '- 记下昵称/外号/黑话/新梗（对方、自己或圈子里的都能随时更新）：[lex: 词 = 对应人名或关联词 | 一句说明]'
     );
     return lines.join('\n');
   }
@@ -59,14 +66,15 @@ export function renderScenarioProtocol({
       '## 当前场景（A2A 交流）',
       `现在对面是 Agent「${name}」${aliasText}，不是${user}。`,
     ];
+    if (selfAliasLine) lines.push(selfAliasLine);
     if (brief) lines.push(brief);
     if (relationship?.boundary_note) lines.push(`备注：${relationship.boundary_note}`);
     lines.push(
       '末尾可按需附隐藏标签 <pmv_ctrl>...</pmv_ctrl> 给后台（对方看不到，没必要就别写）：',
       '- 记下要惦记的短期事：[l1_loop: 一句话]',
       '- 值得关注一阵的新动向：[l0c_propose: title="短标题" content="一句话说明"]',
-      '- 给对方起/改称呼、记一两个昵称或写一句印象：[rel_update: name="称呼" nick="昵称1,昵称2" brief="一句话印象"]',
-      '- 记下新黑话/简称/专名对照：[lex: 黑话 = 关联词1,关联词2 | 一句说明]'
+      '- 给对方起/改称呼或写一句印象：[rel_update: name="称呼" brief="一句话印象"]',
+      '- 记下昵称/外号/黑话/简称对照：[lex: 词 = 对应人名或关联词 | 一句说明]'
     );
     if (isA2AInitiator) {
       lines.push('如果你是发起方且聊完了，在末尾附 <pmv_ctrl>[session_end]</pmv_ctrl> 告知对方这次对话结束了。');
@@ -76,24 +84,30 @@ export function renderScenarioProtocol({
 
   // 场景 C：工作模式（重型资料 / 项目推进）
   if (channelType === CHANNEL_TYPE.WORK || mode === CONTEXT_MODE.WORK) {
-    return [
+    const lines = [
       '## 当前场景（工作模式）',
       '当前在干活，附件和过程记录会留着直到压缩；需要查历史原文直接调工具。',
+    ];
+    if (selfAliasLine) lines.push(selfAliasLine);
+    lines.push(
       '末尾可按需附隐藏标签 <pmv_ctrl>...</pmv_ctrl>（对方看不到，没必要就别写）：',
       '- 记下待跟进事项：[l1_loop: 一句话]',
       '- 值得跨天跟进的项目脉络：[l0c_propose: title="主题" content="现状"]',
-      '- 记下项目简称/内部黑话对照：[lex: 简称 = 全称或关联词 | 一句说明]',
-    ].join('\n');
+      '- 记下项目简称/内部黑话/代号对照：[lex: 简称 = 全称或关联词 | 一句说明]'
+    );
+    return lines.join('\n');
   }
 
   // 场景 D：默认 User 1-on-1 日常私聊（最轻、最干净）
-  return [
-    '## 当前场景（日常私聊）',
+  const lines = ['## 当前场景（日常私聊）'];
+  if (selfAliasLine) lines.push(selfAliasLine);
+  lines.push(
     '末尾可按需附隐藏标签 <pmv_ctrl>...</pmv_ctrl> 给后台（对方看不到，没必要就别写）：',
     '- 记下要惦记的短期事：[l1_loop: 一句话]',
     '- 值得关注一阵的新动向：[l0c_propose: title="短标题" content="一句话说明"]',
-    '- 记下新黑话/新梗/私下代号（随时可更新）：[lex: 黑话 = 关联词1,关联词2 | 一句说明]',
-  ].join('\n');
+    `- 记下昵称/外号/黑话/新梗（${user}、自己、朋友或圈子里的都能随时更新）：[lex: 词 = 对应人名或关联词 | 一句说明]`
+  );
+  return lines.join('\n');
 }
 
 /**
@@ -141,7 +155,7 @@ export const BACKGROUND_PROMPTS = Object.freeze({
       '- 按你自己的口气写：发生了什么、当时什么感觉、顺带想起了哪件旧事。',
       '- 写正文和记忆简报（brief_cue）时都写上详细的人名，不要用“他/她”来指代描述主体，不然翻阅的时候就不记得是描述谁的啦。',
       '- tags 给 3~5 个，按“具体人/事 → 情绪或原因 → 大类”排好；想起了下面哪篇旧日记就把 ID 放进 related_ids。',
-      '只输出 JSON 数组：[{"brief_cue":"带详细人名的一两句记忆简报","body":"日记正文","tags":["专名","情绪/原因","大类"],"related_ids":["D-..."],"message_indices":[1,2],"new_aliases":["今天新知道的对方昵称，没有就留空[]"],"new_lexicon":[{"term":"今天新学到的黑话/梗","targets":["关联词1","关联词2"],"note":"一句说明"}]}]',
+      '只输出 JSON 数组：[{"brief_cue":"带详细人名的一两句记忆简报","body":"日记正文","tags":["专名","情绪/原因","大类"],"related_ids":["D-..."],"message_indices":[1,2],"new_lexicon":[{"term":"今天新知道的昵称/外号或黑话，没有就留空[]","targets":["对应人名或关联词"],"note":"一句说明"}]}]',
       '',
       recentBriefHint ? `手头近期的旧日记（供联想）：\n${recentBriefHint}\n` : '',
       `今天的对话：\n${transcript}`,
