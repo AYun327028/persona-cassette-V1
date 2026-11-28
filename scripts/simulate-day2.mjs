@@ -324,6 +324,7 @@ async function main() {
     // =========================================================================
     const l2Dir = path.join(EXPORT_DIR, 'L2-diaries');
     const l3Dir = path.join(EXPORT_DIR, 'L3-raw-logs');
+    if (fs.existsSync(l2Dir)) fs.rmSync(l2Dir, { recursive: true, force: true });
     fs.mkdirSync(l2Dir, { recursive: true });
     fs.mkdirSync(l3Dir, { recursive: true });
 
